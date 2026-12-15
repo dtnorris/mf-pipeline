@@ -63,4 +63,134 @@ class ProposalTest < Minitest::Test
     assert replay.evidence["body"].none? { |entry| entry.key?("id") }
     assert_equal accepted.rows, replay.rows
   end
+
+  # Build consecutive leaves with absolute byte offsets, including wrapped
+  # action text. Return an in-memory source for boundary and matching tests.
+  def leaves(texts, indexes)
+    text = +""
+    pages = texts.each_with_index.map do |leaf, index|
+      offset = text.bytesize
+      text << leaf
+      { "pdf" => 9 + index, "page" => (index + 3).to_s, "offset" => offset,
+        "printed_offset" => offset, "text" => leaf }
+    end
+    Source.new("Volume A", pages, indexes, {}, text)
+  end
+
+  # A generic occurrence must leave the page-specific match available,
+  # whichever order the independent inventory uses.
+  def test_page_specific_index_has_priority
+    generic = { "indexed" => "main", "name" => "Unit A" }
+    specific = generic.merge("page" => "3")
+    text = source(["Unit A"], []).text
+    [generic, specific].permutation.each do |indexes|
+      proposal = NMC::Proposal.new(leaves([text, text], indexes), [], nil)
+      assert_empty proposal.issues
+      assert_equal %w[3 4], proposal.rows.map { |row| row[2] }
+      assert_equal indexes.map { |row| row["page"] ? "B-0001" : "B-0002" },
+                   proposal.evidence["indexes"].map { |row| row["match"] }
+    end
+  end
+
+  # Two same-size profiles trading places must never exchange persistent IDs.
+  # When a profile changes, require an explicit link to the old identifier.
+  def test_same_range_collision_after_regeneration
+    indexes = Array.new(2, { "indexed" => "main", "name" => "Unit A" })
+    first = source(["Unit A"], []).text
+    second = first.sub("Points 1", "Points 9")
+    retain = [{ "exception" => "E-001", "decision" => "retain_both", "reason" => "Separate profiles" }]
+    original = NMC::Proposal.new(leaves([first + second], indexes), [], nil, [retain])
+    swapped = leaves([second + first], indexes)
+    revised = NMC::Proposal.new(swapped, original.rows, original.evidence, [retain])
+    assert_empty revised.issues
+    assert_equal original.rows, revised.rows
+    assert_equal %w[NPC-00002 NPC-00001], revised.evidence["body"].map { |entry| entry["id"] }
+
+    changed = leaves([second + first.sub("Points 1", "Points 2")], indexes)
+    pending = NMC::Proposal.new(changed, original.rows, original.evidence, [retain])
+    assert_equal ["NPC-00001"], pending.issues.map { |issue| issue["target"] }
+    issue = pending.issues.first
+    confirm = { "exception" => issue["exception"], "entry" => "B-0002",
+                "decision" => "confirm_id", "reason" => "Checked the original page" }
+    assert_raises(NMC::Error) do
+      NMC::Proposal.new(changed, original.rows, original.evidence, [retain, [confirm.merge("entry" => "B-0001")]])
+    end
+    resolved = NMC::Proposal.new(changed, original.rows, original.evidence, [retain, [confirm]])
+    assert_empty resolved.issues
+    assert_equal %w[NPC-00002 NPC-00001], resolved.evidence["body"].map { |entry| entry["id"] }
+  end
+
+  # Legacy evidence lacks a digest. Only a one-to-one operator mapping
+  # can establish continuity, including when both blocks look identical.
+  def test_confirm_legacy_collision_ids
+    input = source(["Unit A", "Unit A"], Array.new(2, { "indexed" => "main", "name" => "Unit A" }))
+    retain = [{ "exception" => "E-001", "decision" => "retain_both", "reason" => "Separate profiles" }]
+    original = NMC::Proposal.new(input, [], nil, [retain])
+    original.evidence["body"].each { |entry| entry.delete("profile_sha256") }
+    replay = lambda do |*decisions|
+      NMC::Proposal.new(input, original.rows, original.evidence, [retain, decisions])
+    end
+    first = { "exception" => "E-001", "decision" => "confirm_id", "entry" => "B-0002", "reason" => "Verified" }
+    second = first.merge("exception" => "E-002", "entry" => "B-0001")
+    assert_raises(NMC::Error) { replay.call(first, second.merge("entry" => "B-0002")) }
+    assert_raises(NMC::Error) { replay.call(first, second.merge("exception" => "E-001")) }
+    assert_equal ["NPC-00002"], replay.call(first).issues.map { |issue| issue["target"] }
+    confirmed = replay.call(first, second)
+    assert_empty confirmed.issues
+    assert_equal %w[NPC-00002 NPC-00001], confirmed.evidence["body"].map { |entry| entry["id"] }
+  end
+
+  # Excluding one duplicate must not exclude the entire group or silently
+  # discard the second index occurrence.
+  def test_exclude_named_collision_member
+    input = source(["Unit A", "Unit A"], Array.new(2, { "indexed" => "main", "name" => "Unit A" }))
+    choice = { "exception" => "E-001", "decision" => "exclude", "reason" => "Duplicate scan" }
+    [choice, choice.merge("entry" => "B-9999")].each do |invalid|
+      assert_raises(NMC::Error) { NMC::Proposal.new(input, [], nil, [[invalid]]) }
+    end
+    remove = [choice.merge("entry" => "B-0001")]
+    pending = NMC::Proposal.new(input, [], nil, [remove])
+    assert_equal ["I-0002"], pending.evidence.dig("coverage", "index_only")
+    assert_empty pending.rows
+    resolved = NMC::Proposal.new(input, [], nil, [remove, [choice]])
+    assert_equal %w[B-0001 I-0002], resolved.evidence.dig("coverage", "excluded")
+    assert_equal ["B-0002", nil], resolved.evidence["indexes"].map { |item| item["match"] }
+    assert_equal 1, resolved.rows.size
+  end
+
+  # Speed and punctuation do not establish a complete action section.
+  # Keep the original section when removing an unrelated footer.
+  def test_correction_must_preserve_sections
+    index = [{ "indexed" => "main", "name" => "Unit A" }]
+    text = source(["Unit A"], []).text.sub("ACTIONS", "Speed 1 ft.\n## ACTIONS") + "REACTIONS\nMore.\n"
+    input = leaves([text + "footer\n"], index)
+    decision = { "exception" => "E-001", "decision" => "correct_boundary", "reason" => "Remove footer" }
+    ["## ACTIONS", "Option.", "REACTIONS"].each do |stop|
+      bad = decision.merge("ranges" => [[0, text.byteindex(stop)]])
+      assert_raises(NMC::Error) { NMC::Proposal.new(input, [], nil, [[bad]]) }
+    end
+    good = decision.merge("ranges" => [[0, text.bytesize]])
+    assert_empty NMC::Proposal.new(input, [], nil, [[good]]).issues
+  end
+
+  # A finished sentence on one page can still be followed by a continuation.
+  # Confirm a disjoint correction without moving the following profile.
+  def test_next_page_reactions
+    indexes = %w[A B].map { |suffix| { "indexed" => "main", "name" => "Unit #{suffix}" } }
+    first = source(["Unit A"], []).text
+    second = source(["Unit B"], []).text
+    lead = "©\n## REACTIONS\nAnother option.\n"
+    input = leaves([first, lead + second], indexes)
+    staged = NMC::Proposal.new(input, [], nil)
+    assert_empty staged.rows
+    assert_equal ["B-0001"], staged.issues.map { |issue| issue["target"] }
+    assert_match(/PDF 10/, staged.issues.first["problem"])
+    ranges = [[0, first.bytesize], [input.text.byteindex("##"), first.bytesize + lead.bytesize]]
+    fix = { "exception" => "E-001", "decision" => "correct_boundary", "reason" => "Include reactions",
+            "ranges" => ranges }
+    corrected = NMC::Proposal.new(input, [], nil, [[fix]])
+    assert_empty corrected.issues
+    assert_equal ranges, corrected.evidence["body"].first["ranges"]
+    assert_equal %w[3 4], corrected.rows.map { |row| row[2] }
+  end
 end

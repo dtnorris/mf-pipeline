@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "digest"
+require "json"
+
 module NMC
   # Reconcile actual body observations with independent index rows. Replay
   # successive, validated editorial batches against the same source revision.
@@ -11,7 +14,8 @@ module NMC
     def initialize(source, baseline, previous, batches = [])
       @source = source
       @baseline = baseline
-      @previous = previous
+      @previous = previous ? previous.fetch("body") : []
+      @confirmed = {}
       @body = Extractor.new(source.pages, source.indexes.map { |item| item["name"] }.uniq).entries
       @body.each_with_index do |entry, index|
         entry["ref"] = format("B-%04d", index + 1)
@@ -39,10 +43,10 @@ module NMC
     end
 
     # Record an explicit review item and all of its permissible resolutions.
-    def issue(target, description, choices = [])
-      references = Array(target)
+    def issue(target, description, choices = [], candidates: nil)
+      references = candidates || Array(target)
       locations = (@body + @indexes).select { |item| references.include?(item["ref"]) }.map do |item|
-        item.slice("name", "page", "pdf", "index_page", "indexed", "ranges")
+        item.slice("ref", "name", "page", "pdf", "index_page", "indexed", "ranges")
       end
       @issues << { "exception" => format("E-%03d", @issues.size + 1), "target" => target,
                    "problem" => description, "allowed" => choices, "evidence" => locations }
@@ -57,7 +61,10 @@ module NMC
         item["excluded"] = @choices[item["ref"]] == "exclude"
       end
       active = @body.reject { |item| item["excluded"] }
-      @indexes.each do |index|
+      # Reserve page-specific matches before assigning unconstrained occurrences.
+      # Keep the original order and references in the report.
+      paged, general = @indexes.partition { |item| item["page"] }
+      (paged + general).each do |index|
         index["excluded"] = @choices[index["ref"]] == "exclude"
         index["match"] = nil
         next if index["excluded"]
@@ -90,11 +97,13 @@ module NMC
         issue(index["ref"], "Index only. Check for a missing block or a non-entry.", %w[exclude])
       end
       active.group_by { |item| item.values_at("name", "page") }.each_value do |group|
-        next if group.one?
+        next if group.one? || !group.first["page"]
         refs = group.map { |item| item["ref"] }
-        issue(refs, "Same name, book and page. Verify separate profiles.", %w[retain_both]) unless @choices[refs] == "retain_both"
+        next if @choices[refs] == "retain_both"
+        issue(refs, "Same name, book and page. Verify all or exclude one by entry.", %w[retain_both exclude])
       end
       check_boundaries(active)
+      reuse_ids(active)
     end
 
     # Reject overlapping independent blocks and retained entries without
@@ -123,6 +132,18 @@ module NMC
           problem = issues.find { |item| item["exception"] == decision["exception"] }
           raise Error, "Unknown or disallowed exception decision" unless problem && problem["allowed"].include?(action)
           target = problem["target"]
+          if action == "confirm_id" || (action == "exclude" && target.is_a?(Array))
+            fields << "entry"
+            ref = Input.field(decision, "entry")
+            unless problem["evidence"].any? { |item| item["ref"] == ref }
+              raise Error, "Choose an entry from this exception"
+            end
+            if action == "confirm_id"
+              raise Error, "Conflicting identity decisions" if @confirmed.key?(target)
+              @confirmed[target] = ref
+            end
+            target = ref
+          end
         else
           fields << "entry"
           target = Input.field(decision, "entry")
@@ -136,12 +157,15 @@ module NMC
           raise Error, "Unknown or unpaginated entry" unless entry && entry["page"]
           before = entry.slice("name", "ranges", "shared", "warning")
           correct(entry, decision)
+          @confirmed.delete_if { |_, ref| ref == target }
           @changes << { "entry" => target, "before" => before, "after" => entry.slice(*before.keys) }
+        elsif action == "confirm_id"
+          @changes << { "id" => problem["target"], "entry" => target, "decision" => action }
         else
           @changes << { "target" => target, "decision" => action }
         end
         raise Error, "Unexpected decision fields" unless (decision.keys - fields).empty?
-        @choices[target] = action
+        @choices[target] = action unless action == "confirm_id"
       end
     end
 
@@ -176,9 +200,11 @@ module NMC
       end
       anchor = armor_offset(entry["ranges"])
       title, _, stats = evidence.partition(/Armor Class\s+\d/i)
+      sections = Extractor.sections(stats)
+      kept = (Extractor.sections(slices(entry["ranges"])) - sections).empty?
       unless anchor && armor_offset(ranges) == anchor &&
              key("name" => title).downcase.include?(key("name" => name).downcase) &&
-             stats.match?(Extractor::HEALTH) && stats.match?(/(?:actions|features|speed)\s+\S/im) &&
+             stats.match?(Extractor::HEALTH) && kept && sections.any?(Extractor::SECTION) &&
              stats.strip.match?(/[.!?]\z/) && evidence.scan(/Armor Class\s+\d/i).one?
         raise Error, "Correction must retain this profile's title, statistics and complete text"
       end
@@ -194,33 +220,72 @@ module NMC
       nil
     end
 
-    # Preserve opaque IDs by publication and locator, independent of row order.
-    # Never drop a previously accepted profile or recycle its number.
+    # Compare exact, separately framed source spans after editorial corrections.
+    # Offsets alone can survive a swap of two equal-length profiles.
+    def reuse_ids(active)
+      @body.each { |entry| entry.delete("id") }
+      active.each do |entry|
+        spans = entry["ranges"].map { |start, finish| @source.text.byteslice(start...finish) }
+        entry["profile_sha256"] = Digest::SHA256.hexdigest(JSON.generate(spans))
+      end
+      # Resolve inclusion before offering identity choices. Never infer a
+      # unique locator just because one of two observations was excluded.
+      current = @body.group_by { |entry| entry.values_at("name", "page") }
+      ready = issues.empty?
+      @previous.group_by { |entry| entry.values_at("name", "page") }.each do |locator, previous|
+        observed = current.fetch(locator, [])
+        candidates = observed.reject { |entry| entry["excluded"] }
+        old = previous.select { |entry| entry["id"] }
+        missing = []
+        old.each do |item|
+          entry = if previous.one? && observed.one?
+                    candidates.first
+                  else
+                    match_profile(item, old, candidates)
+                  end
+          unless entry
+            missing << item
+            next
+          end
+
+          entry["id"] = item["id"]
+          fields = %w[pdf ranges shared]
+          if item.slice(*fields) != entry.slice(*fields)
+            @changes << { "id" => item["id"], "accepted" => item.slice(*fields), "proposed" => entry.slice(*fields) }
+          end
+        end
+        available = candidates.reject { |entry| entry["id"] }.map { |entry| entry["ref"] }
+        missing.each do |item|
+          if available.empty?
+            issue(item["id"], "Previously accepted entry missing or moved. Reconcile the source.")
+          elsif ready
+            prompt = "Check accepted PDF #{item['pdf']} spans #{item['ranges']}. Choose entry #{available.join(' or ')}."
+            issue(item["id"], prompt, %w[confirm_id], candidates: available)
+          end
+        end
+      end
+    end
+
+    # Reuse a colliding ID only after explicit verification or a unique
+    # match in both revisions. Legacy evidence has no profile digest.
+    def match_profile(item, old, candidates)
+      if (ref = @confirmed[item["id"]])
+        return candidates.find { |entry| entry["ref"] == ref }
+      end
+      digest = item["profile_sha256"]
+      return unless digest && old.one? { |entry| entry["profile_sha256"] == digest }
+
+      matches = candidates.select { |entry| entry["profile_sha256"] == digest }
+      matches.first if matches.one? && !@confirmed.value?(matches.first["ref"])
+    end
+
+    # Preserve existing rows. Allocate fresh IDs only after all issues clear.
     def assign
       @rows = @baseline.dup
-      remaining = @previous ? @previous.fetch("body").select { |item| item["id"] } : []
-      old_counts = remaining.map { |item| item.values_at("name", "page") }.tally
-      next_id = @baseline.map { |row| row.first.delete_prefix("NPC-").to_i }.max || 0
-      active = @body.reject { |item| item["excluded"] }
-      new_counts = active.map { |item| item.values_at("name", "page") }.tally
-      active.each do |entry|
-        locator = entry.values_at("name", "page")
-        ambiguous = old_counts.fetch(locator, 0) > 1 || new_counts[locator] > 1
-        old = remaining.find do |item|
-          item.values_at("name", "page") == locator && (!ambiguous || item["ranges"] == entry["ranges"])
-        end
-        next unless old
-
-        entry["id"] = old["id"]
-        fields = %w[pdf ranges shared]
-        if old.slice(*fields) != entry.slice(*fields)
-          @changes << { "id" => old["id"], "accepted" => old.slice(*fields), "proposed" => entry.slice(*fields) }
-        end
-        remaining.delete(old)
-      end
-      remaining.each { |old| issue(old["id"], "Previously accepted entry missing or moved. Reconcile the source.") }
       return unless issues.empty?
 
+      next_id = @baseline.map { |row| row.first.delete_prefix("NPC-").to_i }.max || 0
+      active = @body.reject { |item| item["excluded"] }
       active.sort_by { |entry| entry["ranges"].first.first }.each do |entry|
         next if entry["id"]
         entry["id"] = format("NPC-%05d", next_id += 1)

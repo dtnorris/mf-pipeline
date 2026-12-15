@@ -150,7 +150,9 @@ with a marker like `<!-- PDF Page 7 -->`. Use a separate marker like
 `<!-- Printed Page 003 -->` before its first profile. Numeric printed
 markers use the registry's signed page adjustment when configured.
 Unadjusted labels remain text. A PDF position or viewer label never fills
-a missing printed page.
+a missing printed page. Unresolved labels such as `TBD` or `unpaginated`
+and recognizable stat blocks before the first PDF marker stop identification.
+Repair the source and update its verified digest before retrying.
 
 ### Independent index inventory
 
@@ -170,7 +172,8 @@ latter if the index gives no printed page for the entry.
 
 If the publication has no indexes, use `indexes: {}`, omit `index`, and
 supply a `no_index_reason`. Each body-only entry then requires review.
-The pipeline checks list totals and individual matches. An incomplete
+The pipeline reserves page-specific matches before matching entries without
+a page. It checks list totals and individual matches. An incomplete
 transcription and a matching omission in the body can escape detection.
 Always verify coverage against the original.
 
@@ -207,13 +210,23 @@ decisions:
 - `correct_boundary` takes ordered `[start, end)` byte ranges in the
   original UTF-8 file, starting at zero. Supply optional `name` to fix
   the published title or `shared` to replace linked rule spans. Keep the
-  same starting page, title evidence and statistics. For an unflagged
-  block, replace `exception` with `entry: B-0001` using its body reference.
+  same starting page, title evidence, statistics and action sections.
+  Keep at least one Actions or Features heading with content. Check flagged
+  continuations against the next PDF page and add their spans when relevant.
+  For an unflagged block, replace `exception` with the body reference
+  (for example, `entry: B-0001`).
 - `include` confirms a body-only entry or its verified original spelling.
   `exclude` records a non-entry. Account separately for an unmatched index
   reference. Never exclude a profile to hide a conversion gap.
 - `retain_both` confirms separate same-name profiles on one printed page.
-  Verify each boundary. A grouped decision applies to the entire group.
+  Verify each boundary. To reject a duplicate instead, use `exclude` with
+  both the collision's `exception` and one `entry` such as `B-0002`. Review
+  any unmatched index occurrence separately.
+- After inclusion review, colliding profiles reuse IDs when their exact
+  source spans match uniquely in both versions, even if their order changed.
+  When that fails, check the accepted and current sources. Use `confirm_id`
+  with the ID's `exception` and one listed `entry`. The exception binds the
+  existing ID. Never choose by position alone.
 - A missing printed marker or displaced accepted identity requires source
   reconciliation and a new run. Decisions cannot invent printed pages.
 
@@ -224,6 +237,10 @@ bin/nmc accept C-0002
 bin/nmc status
 bin/nmc identify "Volume A"
 ```
+
+After upgrading from a version without per-profile hashes, rerun `identify`
+for pending proposals if replay detects changed evidence. Accepted catalogs
+remain readable. On re-extraction, older collisions need explicit ID review.
 
 The whole file is checked before a revision is published. Old proposals
 stay available for comparison. Each revision has a fresh decisions path.

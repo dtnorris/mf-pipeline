@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "extractor"
+
 module NMC
   # Bind an exact exported Book Library row to the reader and private indexes.
   class Source
@@ -7,6 +9,7 @@ module NMC
     # PDF page labels can be cover numbers or viewer labels. Only an
     # explicit printed marker can supply a non-numeric page.
     PRINTED_LABEL = /^\s*(?:>\s*)*<!--\s*Printed\s+Page\s+([[:alnum:]-]+)\s*-->\s*$/i
+    UNRESOLVED_LABELS = %w[unknown none tbd unpaginated missing unresolved].freeze
 
     attr_reader :binding, :pages, :indexes, :text, :book
 
@@ -79,7 +82,7 @@ module NMC
             raise Error, "Cannot offset a non-numeric printed label"
           end
           label = offset.zero? ? marker[1] : (marker[1].to_i - offset).to_s
-          if labels[label] || !label.match?(/\A[[:alnum:]]/) || %w[unknown none].include?(label.downcase)
+          if labels[label] || !label.match?(/\A[[:alnum:]]/) || UNRESOLVED_LABELS.include?(label.downcase)
             raise Error, "Ambiguous printed marker #{label}"
           end
           labels[label] = true
@@ -88,6 +91,13 @@ module NMC
         cursor += line.bytesize
       end
       raise Error, "Physical PDF markers required" if pages.empty?
+      # Allow front matter, but never discard a recognizable unindexed block.
+      if pages.first["offset"].positive?
+        prefix = { "pdf" => nil, "page" => nil, "offset" => 0, "text" => @text.byteslice(0...pages.first["offset"]) }
+        if Extractor.new([prefix], []).entries.any?
+          raise Error, "Possible profile before the first PDF marker. Repair pagination and restart identify."
+        end
+      end
       if (declared = @text[/\A---\r?\n.*?^page_count: (\d+)\s*$/m, 1])
         raise Error, "Source page count disagrees with markers" unless declared.to_i == pages.size
       end

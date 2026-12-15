@@ -178,6 +178,28 @@ class CLITest < Minitest::Test
     assert_empty accepted
   end
 
+  # A partial index cannot establish that unmarked opening text is harmless.
+  def test_profile_before_first_pdf_marker
+    leaf = page(7, "A-1", block("Profile B"))
+    add(FIRST, "a", block("Profile A") + leaf, ["B"])
+    assert_match(/before the first PDF/, cli(4, "identify", FIRST)["error"])
+    assert_empty cli(0, "status")["pending"]
+
+    add(FIRST, "a", "---\npage_count: 1\n---\nPréface\n" + leaf, ["B"])
+    run = cli(2, "identify", FIRST)
+    cli(0, "accept", run["candidate"])
+    assert_equal [["NPC-00001", "Profile B", "A-1", FIRST]], accepted
+  end
+
+  # Reject unresolved labels even when the index and body otherwise agree.
+  def test_placeholder_printed_labels
+    %w[TBD Unpaginated].each do |label|
+      add(FIRST, "a", page(7, label, block("Profile A")), ["A"])
+      assert_match(/printed marker/, cli(4, "identify", FIRST)["error"])
+    end
+    assert_empty cli(0, "status")["pending"]
+  end
+
   # Ignore neither unmatched side even when body and index totals agree.
   def test_reconciliation
     add(FIRST, "a", page(2, "1", block("Profile A") + block("Profile B")), %w[A C])
@@ -243,14 +265,19 @@ class CLITest < Minitest::Test
     cli(4, "status")
   end
 
-  # Simulate a stop after the run checkpoint but before workbook creation.
-  def test_resume
+  # Stop after the run checkpoint. Return the CLI failure or fail the test.
+  def interrupt_identify
     mkdir = Dir.method(:mkdir)
     fail_candidate = lambda do |dir, *args|
-      raise Errno::ENOSPC if File.basename(dir) == "C-0001"
+      raise Errno::ENOSPC if File.basename(dir).start_with?("C-")
       mkdir.call(dir, *args)
     end
     Dir.stub(:mkdir, fail_candidate) { cli(1, "identify", FIRST) }
+  end
+
+  # Resume a checkpoint exactly once, preserving consumed candidate numbers.
+  def test_resume
+    interrupt_identify
     assert_equal "INCOMPLETE", cli(0, "status").dig("pending", 0, "state")
     cli(3, "review", "R-0001")
     resumed = cli(2, "identify", FIRST, "--resume")
@@ -259,6 +286,23 @@ class CLITest < Minitest::Test
     cli(4, "identify", FIRST, "--resume")
     cli(0, "accept", resumed["candidate"])
     assert_equal 2, accepted.size
+  end
+
+  # Filter stale bases and changed sources before checking for ambiguity.
+  def test_resume_compatible_runs
+    interrupt_identify
+    cli(0, "accept", cli(2, "identify", SECOND)["candidate"])
+    interrupt_identify
+    assert_equal "R-0003", cli(2, "identify", FIRST, "--resume")["run"]
+
+    interrupt_identify
+    add(FIRST, "a", page(7, "003", block("Profile A")), ["A"])
+    cli(4, "identify", FIRST, "--resume")
+    interrupt_identify
+    interrupt_identify
+    error = cli(4, "identify", FIRST, "--resume")["error"]
+    assert_match(/R-0005.*R-0006/, error)
+    refute_match(/R-0001|R-0004/, error)
   end
 
   # Require explicit resolution of duplicate locators before assigning IDs.

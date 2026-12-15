@@ -34,12 +34,12 @@ module NMC
       end
       inputs = { "book" => book, "base" => @catalog.base, "source" => source.binding }
       if resume
-        open_runs = runs.select { |item| item["book"] == book && !item["candidate"] }
-        unless open_runs.one?
-          raise Error, "Expected one interrupted run, found #{open_runs.map { |item| item['run'] }.inspect}"
+        compatible = runs.select { |item| !item["candidate"] && item.slice(*inputs.keys) == inputs }
+        raise Error, "No compatible interrupted run. Restart identify." if compatible.empty?
+        unless compatible.one?
+          raise Error, "Multiple compatible interrupted runs: #{compatible.map { |item| item['run'] }.join(', ')}"
         end
-        run = open_runs.first
-        raise Error, "Interrupted inputs changed. Restart identify." unless run.slice(*inputs.keys) == inputs
+        run = compatible.first
       end
       # Unrelated registry changes do not invalidate accepted editorial work.
       ignored = %w[registry strategy warnings]

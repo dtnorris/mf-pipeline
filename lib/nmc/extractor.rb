@@ -13,7 +13,8 @@ module NMC
     ARMOR = /\AArmor Class\s+\d/i
     HEALTH = /\bHit Points\s+(?:\d|\w+ times\b)/i
     SECTION = /\A(?:Actions|Features)\z/i
-    RESUME = /\A(?:\d+(?:st|nd|rd|th) Level:|(?:Bonus |Legendary )?Actions\z|Reactions\z)/i
+    ACTION_SECTION = /\A(?:(?:Bonus |Legendary )?Actions|Features|Reactions)\z/i
+    RESUME = Regexp.union(ACTION_SECTION, /\A\d+(?:st|nd|rd|th) Level:/i)
     RULE = /(?:\p{Lu}[\p{L}’-]+ ){1,3}\p{Lu}[\p{L}’-]+:(?: (.+))?\z/
     SIDEBAR = /\A(?:[\p{L}'’-]+ )*(?:Magic Items|Tactics)\z/
     HEADING = /\A\p{Lu}[\p{L}'’-]+(?: (?:\p{Lu}[\p{L}'’-]+|and|of|the|in)){1,6}\z/
@@ -28,20 +29,40 @@ module NMC
     # body order. Missing page hash fields raise KeyError.
     def entries
       shared = Hash.new { |links, name| links[name] = [] }
-      profiles = @pages.flat_map do |page|
+      profiles = []
+      @pages.each do |page|
         lines = source_lines(page)
         starts = headers(lines)
+        # A full stop on the preceding leaf does not rule out another section.
+        if profiles.any? && profiles.last["pdf"] == page["pdf"] - 1
+          prefix = lines.take(starts.empty? ? lines.size : starts.first.first)
+          section = prefix.find { |line| line.text.match?(ACTION_SECTION) }
+          if section
+            warning = "Possible continuation on PDF #{page['pdf']} at byte #{section.start}"
+            profiles.last["warning"] = [profiles.last["warning"], warning].compact.join("; ")
+          end
+        end
         sidebars = find_links(lines, starts, shared)
-        starts.each_with_index.map do |(start, name, warnings), index|
+        starts.each_with_index do |(start, name, warnings), index|
           stop = starts[index + 1]&.first || lines.length
           ranges = boundaries(lines[start...stop], sidebars, warnings)
           label = page.fetch("page")
           label = nil if lines[start].start < (page["printed_offset"] || 0)
-          { "name" => name, "page" => label, "pdf" => page.fetch("pdf"),
-            "ranges" => ranges, "warning" => (warnings.join("; ") unless warnings.empty?) }
+          profiles << { "name" => name, "page" => label, "pdf" => page.fetch("pdf"),
+                        "ranges" => ranges, "warning" => (warnings.join("; ") unless warnings.empty?) }
         end
       end
       profiles.each { |profile| profile["shared"] = shared[profile["name"].downcase].dup }
+    end
+
+    # Return normalized section headings with at least one line of content.
+    # A corrected profile must still contain an Actions or Features section.
+    def self.sections(text)
+      lines = text.each_line.map { |line| line.strip.sub(/\A#+\s+/, "") }
+                  .reject { |line| line.empty? || line.start_with?("<!--") }
+      lines.each_cons(2).filter_map do |heading, following|
+        heading.downcase if heading.match?(ACTION_SECTION) && !following.match?(ACTION_SECTION)
+      end
     end
 
     private
