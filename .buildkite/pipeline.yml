@@ -1,0 +1,7 @@
+steps:
+  - label: "MF — public test contract"
+    key: mf-contract
+    agents:
+      queue: act-macos
+    timeout_in_minutes: 10
+    command: bash .buildkite/test.sh

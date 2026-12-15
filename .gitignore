@@ -1,6 +1,5 @@
 .bundle/
 vendor/bundle/
-Gemfile.lock
 .DS_Store
 .env*
 *.xlsx
@@ -18,3 +17,4 @@ runs/
 catalog/
 /coverage/
 !/.rubocop-test.yml
+!/.buildkite/pipeline.yml
