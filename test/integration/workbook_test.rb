@@ -2,7 +2,7 @@
 
 require "minitest/autorun"
 require "tmpdir"
-require_relative "../lib/nmc/workbook"
+require_relative "../../lib/nmc/workbook"
 require_relative "template"
 
 # Exercise the package boundary independently of source resolution and review.

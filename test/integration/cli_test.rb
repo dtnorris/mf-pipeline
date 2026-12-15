@@ -1,17 +1,18 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "minitest/mock"
 require "open3"
 require "tmpdir"
 require "yaml"
 require "json"
 require "digest"
 require_relative "template"
-require_relative "../lib/nmc/workbook"
+require_relative "../../lib/nmc/cli"
 
-# Exercise the actual command in fresh processes and disposable private roots.
+# Exercise the CLI against an isolated library and catalog for each test.
 class CLITest < Minitest::Test
-  BIN = File.expand_path("../bin/nmc", __dir__)
+  BIN = File.expand_path("../../bin/nmc", __dir__)
   FIRST = "Volume A"
   SECOND = "Volume B"
 
@@ -73,14 +74,32 @@ class CLITest < Minitest::Test
     content
   end
 
-  # Run the public executable and assert both the exit status and JSON channel.
-  # A preloaded test file may inject an IO error into the child only.
-  def cli(code, *args, hook: nil)
-    env = { "NMC_CONFIG" => path("config.yml") }
-    command = [RbConfig.ruby]
-    command << "-r#{hook}" if hook
-    output, errors, process = Open3.capture3(env, *command, BIN, *args, "--json")
-    assert_equal code, process.exitstatus, "#{args.inspect} #{output} #{errors}"
+  # Run an argument list in process. Restore CLI settings even on failure.
+  # Return output, diagnostics and status, propagating unexpected exceptions.
+  def run_cli(args)
+    previous_config = ENV["NMC_CONFIG"]
+    mask = File.umask
+    ENV["NMC_CONFIG"] = path("config.yml")
+    status = nil
+    output, errors = capture_io { status = NMC::CLI.run(args) }
+    [output, errors, status]
+  ensure
+    ENV["NMC_CONFIG"] = previous_config
+    File.umask(mask)
+  end
+
+  # Optionally exercise the executable. Check status and stderr in either
+  # path and return the parsed JSON response, failing on malformed output.
+  def cli(code, *args, external: false)
+    args << "--json"
+    if external
+      env = { "NMC_CONFIG" => path("config.yml") }
+      output, errors, process = Open3.capture3(env, RbConfig.ruby, BIN, *args)
+      status = process.exitstatus
+    else
+      output, errors, status = run_cli(args)
+    end
+    assert_equal code, status, "#{args.inspect} #{output} #{errors}"
     assert_empty errors
     JSON.parse(output)
   end
@@ -174,7 +193,8 @@ class CLITest < Minitest::Test
 
   # A candidate can only advance its current, unmodified source and base.
   def test_tampering_and_stale_base
-    run = cli(2, "identify", FIRST)
+    # A nonzero review status proves bin/nmc forwards the CLI exit code.
+    run = cli(2, "identify", FIRST, external: true)
     cli(2, "identify", SECOND)
     [run["workbook"], run["report"], "runs/R-0001/C-0001/evidence.json", run["decisions"]].each do |file|
       target = path("work", file)
@@ -225,17 +245,12 @@ class CLITest < Minitest::Test
 
   # Simulate a stop after the run checkpoint but before workbook creation.
   def test_resume
-    hook = path("interrupt.rb")
-    File.write(hook, <<~'RUBY_HOOK')
-      class << Dir
-        alias original_mkdir mkdir
-        def mkdir(path, *args)
-          raise Errno::ENOSPC if File.basename(path) == "C-0001"
-          original_mkdir(path, *args)
-        end
-      end
-    RUBY_HOOK
-    cli(1, "identify", FIRST, hook: hook)
+    mkdir = Dir.method(:mkdir)
+    fail_candidate = lambda do |dir, *args|
+      raise Errno::ENOSPC if File.basename(dir) == "C-0001"
+      mkdir.call(dir, *args)
+    end
+    Dir.stub(:mkdir, fail_candidate) { cli(1, "identify", FIRST) }
     assert_equal "INCOMPLETE", cli(0, "status").dig("pending", 0, "state")
     cli(3, "review", "R-0001")
     resumed = cli(2, "identify", FIRST, "--resume")
@@ -283,24 +298,20 @@ class CLITest < Minitest::Test
     assert_empty accepted
   end
 
-  # Exercise interrupted editorial publication in a separate child process.
+  # Fail only the final run pointer update. Earlier writes must succeed
+  # so the retry exercises the same partially published revision.
   def test_interrupted_correction
-    hook = path("stop_edit.rb")
-    File.write(hook, <<~'RUBY_HOOK')
-      class << File
-        alias original_rename rename
-        def rename(from, to)
-          raise Errno::ENOSPC if File.basename(to) == "run.json"
-          original_rename(from, to)
-        end
-      end
-    RUBY_HOOK
+    rename = File.method(:rename)
+    fail_pointer = lambda do |from, to|
+      raise Errno::ENOSPC if File.basename(to) == "run.json"
+      rename.call(from, to)
+    end
     add(FIRST, "a", page(1, "1", block("Profile A") + block("Profile B")), ["A"])
     cli(4, "identify", FIRST)
     decisions({ "exception" => "E-001", "decision" => "include", "reason" => "Verified independently" })
     editor = path("work/runs/R-0001/decisions.yml")
     before = File.read(editor)
-    cli(1, "review", "R-0001", "--apply-decisions", hook: hook)
+    File.stub(:rename, fail_pointer) { cli(1, "review", "R-0001", "--apply-decisions") }
     assert_equal before, File.read(editor)
     cli(4, "accept", "C-0002")
     revised = cli(2, "review", "R-0001", "--apply-decisions")

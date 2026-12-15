@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
-require_relative "../lib/nmc/extractor"
+require_relative "../../lib/nmc/extractor"
 
 # Synthetic structural fixtures for source coordinates and ambiguity handling.
 class ExtractorTest < Minitest::Test

@@ -12,20 +12,40 @@ operator interface.
 
 ## Install and test
 
-Use Ruby 3.2 or newer, Bundler and a local copy of the public
-[af-source-md][reader] reader. Set `AF_SOURCE_MD_ROOT` to the absolute
-directory containing its `lib` folder. The tested reader revision is
+Use Ruby 3.2 or newer and Bundler. Install the gems once with
+`bundle install`. Prefix commands with `bundle exec` for bundle-local gems.
+
+| Task | Ruby equivalent | Scope |
+| --- | --- | --- |
+| `rake` or `rake unit` | `ruby test/unit.rb` | In-memory logic |
+| `rake integration` | `ruby test/integration.rb` | CLI, workbook and storage |
+| `rake test` | `ruby test/all.rb` | Both suites |
+
+Use `rake` during development. Put new tests of extraction, reconciliation,
+ID assignment and editorial decisions in `test/unit/` using synthetic
+strings and Ruby objects. Keep the default command under 250 ms where
+practical, including startup. It needs no reader, config or workbook.
+
+Use `test/integration/` for behavior that depends on external interfaces.
+Name files in either directory `*_test.rb` for automatic discovery. Run
+the complete public suite before submitting a change. Only synthetic
+inputs are used. For integration tests and actual ingestion, set
+`AF_SOURCE_MD_ROOT` to the absolute path of the public [reader][reader]
+checkout. The tested revision is
 `073e9e62252961eafadb78e19022b14182a6965a` (API v0.1).
 
 ```sh
 export AF_SOURCE_MD_ROOT="$(cd ../af-source-md && pwd -P)"
-bundle install
-bundle exec ruby test/all.rb
+bundle exec ruby test/all.rb --verbose
 ```
 
-Tests build a temporary workbook and synthetic page-marked sources.
-They never need the design checkout, a private config, a PDF or a catalog.
-Run commands through `bundle exec` when the gems are local to the bundle.
+The integration suite uses a fixed UTC offset for ZIP timestamps. It
+checks workbook preservation and catalog recovery in temporary directories.
+Three calls use separate Ruby processes. One verifies that `bin/nmc`
+returns exit code 2 when a candidate needs review. Two interrupt catalog
+adoption just before the atomic rename. Other calls use `NMC::CLI.run`
+in process. Two scoped Minitest stubs simulate disk-full errors. Keep
+these tests serial because they temporarily change process settings.
 
 ## Configure the private inputs
 
