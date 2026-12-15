@@ -16,3 +16,5 @@ Gemfile.lock
 private/
 runs/
 catalog/
+/coverage/
+!/.rubocop-test.yml

@@ -1,4 +1,4 @@
 # frozen_string_literal: true
 
-require_relative "unit"
-require_relative "integration"
+require_relative "suite"
+TestSuite.run(:all)

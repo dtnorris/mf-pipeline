@@ -19,24 +19,25 @@ Use Ruby 3.2 or newer and Bundler. Install the gems once with
 | --- | --- | --- |
 | `rake` or `rake unit` | `ruby test/unit.rb` | In-memory logic |
 | `rake integration` | `ruby test/integration.rb` | CLI, workbook and storage |
-| `rake test` | `ruby test/all.rb` | Both suites |
+| `rake test` | `ruby test/all.rb` | Both suites and full coverage |
 
 Use `rake` during development. Put new tests of extraction, reconciliation,
 ID assignment and editorial decisions in `test/unit/` using synthetic
-strings and Ruby objects. Keep the default command under 250 ms where
-practical, including startup. It needs no reader, config or workbook.
+strings and Ruby objects. No reader, config or workbook is needed.
+Unit coverage describes only the library files loaded by these tests.
+It is computed in memory and leaves the full report untouched.
 
 Use `test/integration/` for behavior that depends on external interfaces.
 Name files in either directory `*_test.rb` for automatic discovery. Run
-the complete public suite before submitting a change. Only synthetic
-inputs are used. For integration tests and actual ingestion, set
+`rake test:contract` before submitting a change. All tests use synthetic
+inputs. For integration tests and actual ingestion, set
 `AF_SOURCE_MD_ROOT` to the absolute path of the public [reader][reader]
 checkout. The tested revision is
 `073e9e62252961eafadb78e19022b14182a6965a` (API v0.1).
 
 ```sh
 export AF_SOURCE_MD_ROOT="$(cd ../af-source-md && pwd -P)"
-bundle exec ruby test/all.rb --verbose
+bundle exec rake test:contract
 ```
 
 The integration suite uses a fixed UTC offset for ZIP timestamps. It
@@ -46,6 +47,54 @@ returns exit code 2 when a candidate needs review. Two interrupt catalog
 adoption just before the atomic rename. Other calls use `NMC::CLI.run`
 in process. Two scoped Minitest stubs simulate disk-full errors. Keep
 these tests serial because they temporarily change process settings.
+
+### Test health
+
+Each suite reports elapsed time from setup through reporting using a
+monotonic clock. A warning suggests investigation. Exceeding a limit
+fails the command even if the assertions pass. Skips and empty runs fail
+as well.
+
+| Suite | Warn at | Fail above |
+| --- | ---: | ---: |
+| Unit | 200 ms | 250 ms |
+| Integration or full | 1,250 ms | 1,500 ms |
+
+`rake test:contract` runs these checks in order, stopping on failure.
+
+1. `rake test:runtime` runs the unit and full commands separately. It
+   also checks their wall times including Ruby startup and shutdown.
+   This catches slow startup without spawning a child on plain `rake`.
+2. `rake test:lint` checks Minitest structure with RuboCop. For example,
+   a nonpublic test or an assertion after an expected exception can
+   leave behavior untested.
+3. `rake test:deps` executes each test file alone in a fresh process to
+   catch hidden load-order dependencies. Lint and file isolation are
+   outside the runtime budgets.
+
+Use `rake test:slow` for the five slowest tests, or
+`ruby test/unit.rb --verbose` for individual unit timings. Investigate
+regressions before changing limits. The budgets target local development
+on Apple Silicon with Ruby 4.0.6.
+
+### Coverage
+
+`rake test` and its alias `rake test:coverage` run the full suite once.
+SimpleCov measures `lib/**/*.rb`, including unloaded files, and writes
+`coverage/index.html` locally. Test code, the external reader and the
+executable wrapper are outside this scope. Only hits in the current
+test process count. No results are merged across runs or subprocesses.
+
+The full suite fails if either ratio drops below the committed floor in
+`test/suite.rb`. The starting floors are 808/856 executable lines and
+294/409 branches, measured on Ruby 4.0.6. Review increases with the
+code change. Normal runs never rewrite these values. Ruby versions can
+differ in how they count executable code.
+
+Use a name filter for a focused check, such as
+`ruby test/all.rb --name /test_operator_journey/`. Focused runs leave
+the report alone and do not certify coverage. Run the complete contract
+before review.
 
 ## Configure the private inputs
 
