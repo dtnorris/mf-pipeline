@@ -1,0 +1,214 @@
+# Monster Finder pipeline v0.1
+
+Build a reviewable NPC Master Catalog (NMC) from one publication at a time.
+Stage 1 writes four text cells per new entry on Sheet1. They hold the
+persistent NPC-ID, published name, starting printed page and exact Book
+Library name. All other fields remain blank on new rows. No inference,
+enrichment, assessment, Git operations or network services run here.
+
+The [design repository][design] defines the schema and acceptance rules.
+This version targets the v0.2.1 blank template, NMCMCD v1.0.1 and the v1.0
+operator interface.
+
+## Install and test
+
+Use Ruby 3.2 or newer, Bundler and a local copy of the public
+[af-source-md][reader] reader. Set `AF_SOURCE_MD_ROOT` to the absolute
+directory containing its `lib` folder. The tested reader revision is
+`073e9e62252961eafadb78e19022b14182a6965a` (API v0.1).
+
+```sh
+export AF_SOURCE_MD_ROOT="$(cd ../af-source-md && pwd -P)"
+bundle install
+bundle exec ruby test/all.rb
+```
+
+Tests build a temporary workbook and synthetic page-marked sources.
+They never need the design checkout, a private config, a PDF or a catalog.
+Run commands through `bundle exec` when the gems are local to the bundle.
+
+## Configure the private inputs
+
+Keep the config, library export, sources, indexes, logs, reports and
+populated workbooks outside this public checkout. Use a private directory
+on a local filesystem supporting locks, hard links and atomic rename.
+Use a single work directory paired with one catalog. Create both empty
+directories first. The catalog can be the private catalog data checkout.
+No separate repository is needed for runs.
+
+Set `NMC_CONFIG` to a private YAML file like this one. Paths are relative
+to that file unless absolute.
+
+```yaml
+template: design/NMC_NPC-Master-Catalog_v0.2.1.xlsx
+library: library.yml
+source_root: markdown
+registry: markdown/source_registry.yml
+pdf_root: originals
+work: work
+catalog: catalog
+```
+
+The template must be blank. Use the private `library.yml` as a reviewed
+export of selected Book Library rows. Copy names exactly. Preserve
+publisher, year and ruleset fields when available. Add a confirmed edition
+description, the exact relative Markdown file and its SHA-256. Use
+`shasum -a 256` to get a digest after checking the actual edition. Include
+both PDF fields when binding an original. This example uses placeholders.
+
+```yaml
+- Name: Volume A
+  Publisher: Fixture
+  Pub: 2026
+  5e Kind: "5.0"
+  edition: "First printing"
+  file: Volume_A.md
+  sha256: "<verified Markdown SHA-256>"
+  pdf: Volume_A.pdf
+  pdf_sha256: "<verified PDF SHA-256>"
+  indexes: {main: 1, supplement: 1}
+  index: inventory.json
+```
+
+The AF registry stays read-only. The official resolver must select the
+same file. A unique filename match raises a warning and still requires
+the confirmed export and digest. Register or correct sources separately.
+Multiple matching titles, conflicting files and unconfirmed revisions stop
+the run. Give distinct publications distinct canonical names.
+
+The reader supplies the original UTF-8 bytes. Each physical leaf starts
+with a marker like `<!-- PDF Page 7 -->`. Use a separate marker like
+`<!-- Printed Page 003 -->` before its first profile. Numeric printed
+markers use the registry's signed page adjustment when configured.
+Unadjusted labels remain text. A PDF position or viewer label never fills
+a missing printed page.
+
+### Independent index inventory
+
+Transcribe or extract each available index privately and check its scope
+against the book. Keep one inventory row per occurrence. Declare each
+list's total separately. The JSON path is relative to the library export.
+The list name describes its scope. Use `index_page` for the index itself
+and optional `page` for an explicitly indexed starting page. Omit the
+latter if the index gives no printed page for the entry.
+
+```json
+[
+  {"indexed":"main","index_page":"ii","name":"Profile A","page":"003"},
+  {"indexed":"supplement","index_page":"iii","name":"Profile B"}
+]
+```
+
+If the publication has no indexes, use `indexes: {}`, omit `index`, and
+supply a `no_index_reason`. Each body-only entry then requires review.
+The pipeline checks list totals and individual matches. An incomplete
+transcription and a matching omission in the body can escape detection.
+Always verify coverage against the original.
+
+## Run, review and accept
+
+```sh
+bin/nmc status
+bin/nmc identify "Volume A" --dry-run
+bin/nmc identify "Volume A"
+bin/nmc review R-0001
+```
+
+Use the actual IDs returned by the tool. Review the private report,
+evidence and candidate workbook. Paths are relative to `work`. Inspect
+the workbook read-only. Saving it in a spreadsheet application may change
+its bytes. If the candidate is ready, accept it by its own ID. If it
+requires a correction, edit only the indicated `decisions.yml`.
+
+Keep the generated run and candidate references. Every decision needs a
+reason. Use the exception number and one allowed action from the current
+report. This example records a verified boundary correction. The offsets
+are illustrative.
+
+```yaml
+run: R-0001
+candidate: C-0001
+decisions:
+  - exception: E-001
+    decision: correct_boundary
+    reason: "The final paragraph is a separate sidebar."
+    ranges: [[230, 640], [790, 995]]
+```
+
+- `correct_boundary` takes ordered `[start, end)` byte ranges in the
+  original UTF-8 file, starting at zero. Supply optional `name` to fix
+  the published title or `shared` to replace linked rule spans. Keep the
+  same starting page, title evidence and statistics. For an unflagged
+  block, replace `exception` with `entry: B-0001` using its body reference.
+- `include` confirms a body-only entry or its verified original spelling.
+  `exclude` records a non-entry. Account separately for an unmatched index
+  reference. Never exclude a profile to hide a conversion gap.
+- `retain_both` confirms separate same-name profiles on one printed page.
+  Verify each boundary. A grouped decision applies to the entire group.
+- A missing printed marker or displaced accepted identity requires source
+  reconciliation and a new run. Decisions cannot invent printed pages.
+
+```sh
+bin/nmc review R-0001 --apply-decisions
+bin/nmc review R-0001
+bin/nmc accept C-0002
+bin/nmc status
+bin/nmc identify "Volume A"
+```
+
+The whole file is checked before a revision is published. Old proposals
+stay available for comparison. Each revision has a fresh decisions path.
+Use the latest review to locate it. Blocking issues keep new identities
+in staging until the entire book is resolved. Only `accept` advances the
+catalog. Repeating the same accepted input returns `NO CHANGES`.
+
+### Results and recovery
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success, dry run, or no changes |
+| 1 | Execution failure |
+| 2 | Review required |
+| 3 | Incomplete run |
+| 4 | Blocked, stale or invalid input |
+
+Use `--json` for one result object or `--verbose` to include the private
+working directory. Status and unflagged review are read-only. Dry run
+checks the selected inputs without reserving identifiers. After a stop,
+check status and use `bin/nmc identify "Volume A" --resume` for a single
+compatible interrupted run. A failed correction can be retried against
+its original editor. If a base or input changes, rerun identification
+and review the new candidate. Never renumber old work.
+
+The catalog holds immutable version directories. Each contains the
+workbook, identity mapping with boundaries and decisions, and acceptance
+receipt. `CURRENT` selects one set. Acceptance verifies reviewed hashes,
+replays the proposal, reopens the workbook and compares every package
+part against the authorized append. The final same-filesystem pointer
+rename switches all three artifacts together. After an interrupted
+acceptance, check status before retrying the same candidate. Retain
+`sequence.json` with the catalog even when clearing temporary runs.
+
+Back up the entire private catalog, source revisions and configuration.
+Do not edit accepted files in place. Integrity checks detect drift within
+trusted local storage. They do not authenticate a hostile storage owner
+or promise durability after hardware failure.
+
+## Recognition limits
+
+The body reader handles line-based size/type, Armor Class and Hit Points
+structures. It checks incomplete anchors, wrapped headings, multiple
+profiles per page, linked rules and some interrupted blocks. Automatic
+ranges start and end on one physical leaf. Review possible continuations
+against the PDF and supply additional spans when needed. Index titles
+help disambiguate local headings. Only body evidence can create an entry.
+
+Stage 1 accepts additions and updated evidence. An existing identity with
+a changed name, page or ambiguous locator needs manual reconciliation.
+This version supports one Markdown file per edition. It has no general
+PDF table parser, segmented-book workflow, workbook migration or support
+for subsequent stages. Owner review remains essential even for a clean
+proposal.
+
+[design]: https://github.com/dtnorris/monster-finder-design
+[reader]: https://github.com/dtnorris/af-source-md
