@@ -5,7 +5,10 @@ module NMC
   # starts a profile. Index names help read wrapped or merged titles.
   class Extractor
     # Clean text for matching and its half-open span in the original bytes.
-    Line = Data.define(:text, :start, :finish)
+    Line = Data.define(:text, :start, :finish, :native_region)
+    NATIVE_STAT = /\A<!-- NATIVE REGION id=\d+ role=stat-block .* -->\z/
+    CR_ROLE = %r{\ACR\s+\d+(?:/\d+)?\s+\p{L}.*\z}i
+    XP = /\A(?:\d+|\d{1,3}(?:,\d{3})+)\s+XP\z/i
     # Permit short, interleaved captions in a converted header. A distant
     # stat line must trigger review instead of inheriting an earlier title.
     HEADER_WINDOW = 15
@@ -71,14 +74,22 @@ module NMC
     # heads. Missing text or the absolute byte offset raises KeyError.
     def source_lines(page)
       cursor = page.fetch("offset")
-      page.fetch("text").each_line.filter_map do |raw|
+      source = page.fetch("text")
+      native_region = nil
+      review = source.include?("review=required")
+      source.each_line.filter_map do |raw|
         first = cursor
         cursor += raw.bytesize
         text = raw.strip.sub(/\A#+\s+/, "")
-        next if text.empty? || text.start_with?("<!--") || text == page["page"]
+        if text.start_with?("<!--")
+          # Use the marker byte offset, since region IDs can repeat across pages.
+          native_region = !review && text.match?(NATIVE_STAT) ? first : nil
+          next
+        end
+        next if text.empty? || text == page["page"]
         next if text.match?(/\AChapter \d+:/i) || text.match?(/\A[A-Z][A-Z ,'-]+!\z/)
 
-        Line.new(text, first, first + raw.chomp.bytesize)
+        Line.new(text, first, first + raw.chomp.bytesize, native_region)
       end
     end
 
@@ -109,10 +120,27 @@ module NMC
       starts
     end
 
-    # Resolve the one or two lines above an anchor to a literal title.
+    # Native bbox places CR/role and XP between the indexed title and size.
+    # Keep both metadata lines in the evidence. Never borrow a neighboring
+    # region's name or apply the extended lookup to orphaned AC/HP anchors.
+    def native_title(lines, index)
+      region = lines[index].native_region
+      return unless region && index >= 3 && lines[index].text.match?(SIZE)
+
+      name, role, xp = lines[index - 3, 3]
+      return unless name.native_region == region && @names.include?(name.text)
+      return unless role.text.match?(CR_ROLE) && xp.text.match?(XP)
+
+      [index - 3, name.text, []]
+    end
+
+    # Resolve a native header or the one or two lines above a legacy anchor.
     # Report joined headings and missing titles for explicit review.
     def title(lines, index)
       return [index, "", ["Missing title"]] if index.zero?
+
+      native = native_title(lines, index)
+      return native if native
 
       name = lines[index - 1].text.sub(/\s+CR \d.*\z/, "")
       if index >= 2
@@ -168,6 +196,18 @@ module NMC
       sidebars
     end
 
+    # A printed casting-time marker can end a utility list without punctuation.
+    # Require a frequency label and a marker on every item in the final row.
+    def marked_utility_ending?(lines)
+      heading = lines.rindex("UTILITY SPELLS")
+      return false unless heading && lines.drop(heading).none?(ACTION_SECTION)
+
+      row = lines.last.match(%r{\A(?:At will|[1-9]\d*/day each): (.+)\z})
+      return false unless row
+
+      row[1].split(",", -1).all? { |item| item.strip.match?(/\A[a-z][a-z'’-]*(?: [a-z][a-z'’-]*)* [A+]\z/) }
+    end
+
     # Split interrupted profiles around companion rules. Treat a trailing
     # tactics or equipment section as separate prose after the last action.
     # Return byte ranges and append warnings for unclear boundaries.
@@ -190,7 +230,7 @@ module NMC
       warnings << "Missing Armor Class" unless lines.any?(ARMOR)
       warnings << "Missing Hit Points" unless lines.any?(HEALTH)
       warnings << "Check action boundaries" unless lines.grep(SECTION).size == 1
-      warnings << "Possible continuation" unless lines.last.match?(/[.!?]\z/)
+      warnings << "Possible continuation" unless lines.last.match?(/[.!?]\z/) || marked_utility_ending?(lines)
       actions = lines.drop_while { |text| !text.match?(SECTION) }
       if actions.grep(HEADING).any? { |text| !text.match?(RESUME) && text != text.upcase }
         warnings << "Possible embedded heading"
