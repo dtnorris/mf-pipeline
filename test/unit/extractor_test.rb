@@ -44,6 +44,52 @@ class ExtractorTest < Minitest::Test
     end
   end
 
+  # Both profiles retain their exact bytes, including CR and XP, without
+  # leaking the next title or its metadata into the preceding action.
+  def test_native_stat_headers
+    marker = "<!-- NATIVE REGION id=1 role=stat-block layout=stacked -->"
+    first = block("Unit À\nCR 1/2 Support\n100 XP")
+    second = block("Unit B\nCR 12 Minion\n2,500 XP")
+    text = [marker, first, "<!-- /NATIVE REGION -->", marker.sub("id=1", "id=2"), second,
+            "<!-- /NATIVE REGION -->"].join("\n")
+    profiles = extract(text, ["Unit À", "Unit B"])
+    assert_equal ["Unit À", "Unit B"], profiles.map { |entry| entry["name"] }
+    assert_equal [first, second], profiles.flat_map { |entry| slices(text, entry["ranges"]) }
+    assert_empty profiles.filter_map { |entry| entry["warning"] }
+  end
+
+  # Invalid evidence must leave title review in place even with an index hit.
+  def test_native_header_requires_local_support
+    marker = "<!-- NATIVE REGION id=1 role=stat-block layout=side-by-side -->"
+    text = [marker, block("Unit A\nCR 1 Support\n200 XP"), "<!-- /NATIVE REGION -->"].join("\n")
+    [text.delete_prefix(marker), text.sub("Support", ""), text.sub("200 XP", "unknown XP"),
+     text.sub("Unit A", "Unit B"), text.sub("layout=", "review=required layout="),
+     text.sub("CR 1", "<!-- /NATIVE REGION -->\n#{marker}\nCR 1")].each do |invalid|
+      assert_match(/Missing title/, extract(invalid, ["Unit A"]).fetch(0)["warning"])
+    end
+  end
+
+  # A complete marked list retains its original bytes and needs no full stop.
+  def test_marked_utility_ending
+    ["1/day each: detect thoughts A , disguise self A , sending A", "At will: light +"].each do |row|
+      text = [block("Unit A"), "UTILITY SPELLS", row].join("\n")
+      entry = extract(text).fetch(0)
+      assert_nil entry["warning"]
+      assert_equal [text], slices(text, entry["ranges"])
+    end
+  end
+
+  # Keep review for incomplete rows, ordinary prose and unrelated sections.
+  def test_uncertain_utility_ending
+    row = "1/day each: light A , sending A"
+    list = "UTILITY SPELLS\n#{row}"
+    [row, list.chop, "#{list},", list.sub("light A", "light"), "UTILITY SPELLS\nText A",
+     "UTILITY SPELLS\nREACTIONS\n#{row}"].each do |tail|
+      entry = extract("#{block('Unit A')}\n#{tail}").fetch(0)
+      assert_match(/Possible continuation/, entry["warning"])
+    end
+  end
+
   # Keep both pieces when a separate, named rule interrupts the profile.
   def test_companion_continuation
     first = block("Unit A Companion")
