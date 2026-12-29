@@ -197,15 +197,22 @@ module NMC
     end
 
     # A printed casting-time marker can end a utility list without punctuation.
-    # Require a frequency label and a marker on every item in the final row.
+    # The final frequency row may wrap across lines, omit "each", or carry an
+    # explicit parenthetical spell level. Reject empty rows and unmarked items.
     def marked_utility_ending?(lines)
       heading = lines.rindex("UTILITY SPELLS")
       return false unless heading && lines.drop(heading).none?(ACTION_SECTION)
 
-      row = lines.last.match(%r{\A(?:At will|[1-9]\d*/day each): (.+)\z})
-      return false unless row
+      frequency = %r{\A(?:At will|[1-9]\d*/day(?: each)?): }
+      tail = lines.drop(heading + 1)
+      start = tail.rindex { |line| line.match?(frequency) }
+      return false unless start
 
-      row[1].split(",", -1).all? { |item| item.strip.match?(/\A[a-z][a-z'’-]*(?: [a-z][a-z'’-]*)* [A+]\z/) }
+      row = tail.drop(start).join(" ").sub(frequency, "")
+      return false if row.strip.empty?
+
+      spell = /\A[a-z][a-z'’-]*(?: [a-z][a-z'’-]*)*(?: \(at [1-9]\d*(?:st|nd|rd|th) level\))? [A+]\z/
+      row.split(",", -1).all? { |item| item.strip.match?(spell) }
     end
 
     # Split interrupted profiles around companion rules. Treat a trailing

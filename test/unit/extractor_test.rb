@@ -70,8 +70,19 @@ class ExtractorTest < Minitest::Test
   end
 
   # A complete marked list retains its original bytes and needs no full stop.
+  # The final frequency row may wrap across lines, omit "each", or carry an
+  # explicit parenthetical spell level, and earlier rows may precede it.
   def test_marked_utility_ending
-    ["1/day each: detect thoughts A , disguise self A , sending A", "At will: light +"].each do |row|
+    rows = [
+      "1/day each: detect thoughts A , disguise self A , sending A",
+      "At will: light +",
+      "3/day: animal friendship A",
+      "1/day: scrying +",
+      "1/day: escape (at 5th level) +",
+      "1/day each: detect magic A ,\ndisguise self A",
+      "At will: light A\n3/day each: animal messenger A ,\nspeak with animals A"
+    ]
+    rows.each do |row|
       text = [block("Unit A"), "UTILITY SPELLS", row].join("\n")
       entry = extract(text).fetch(0)
       assert_nil entry["warning"]
@@ -80,14 +91,24 @@ class ExtractorTest < Minitest::Test
   end
 
   # Keep review for incomplete rows, ordinary prose and unrelated sections.
+  # A wrapped row must not absorb trailing prose or unknown parentheticals.
   def test_uncertain_utility_ending
     row = "1/day each: light A , sending A"
     list = "UTILITY SPELLS\n#{row}"
     [row, list.chop, "#{list},", list.sub("light A", "light"), "UTILITY SPELLS\nText A",
-     "UTILITY SPELLS\nREACTIONS\n#{row}"].each do |tail|
+     "UTILITY SPELLS\nREACTIONS\n#{row}",
+     "UTILITY SPELLS\n1/day: light A\nUnrelated prose",
+     "UTILITY SPELLS\n1/day: light (unknown) A"].each do |tail|
       entry = extract("#{block('Unit A')}\n#{tail}").fetch(0)
       assert_match(/Possible continuation/, entry["warning"])
     end
+  end
+
+  # Pipeline lines are always stripped, so contract the predicate directly:
+  # an empty frequency row must never count as a complete list.
+  def test_empty_utility_row_never_completes
+    extractor = NMC::Extractor.new([], [])
+    refute extractor.send(:marked_utility_ending?, ["UTILITY SPELLS", "1/day: "])
   end
 
   # Keep both pieces when a separate, named rule interrupts the profile.
