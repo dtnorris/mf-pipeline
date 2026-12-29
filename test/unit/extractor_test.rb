@@ -91,13 +91,12 @@ class ExtractorTest < Minitest::Test
   end
 
   # Keep review for incomplete rows, ordinary prose and unrelated sections.
-  # A wrapped row must not absorb trailing prose or unknown parentheticals.
+  # A wrapped row must not absorb unknown parentheticals or later sections.
   def test_uncertain_utility_ending
     row = "1/day each: light A , sending A"
     list = "UTILITY SPELLS\n#{row}"
     [row, list.chop, "#{list},", list.sub("light A", "light"), "UTILITY SPELLS\nText A",
      "UTILITY SPELLS\nREACTIONS\n#{row}",
-     "UTILITY SPELLS\n1/day: light A\nUnrelated prose",
      "UTILITY SPELLS\n1/day: light (unknown) A"].each do |tail|
       entry = extract("#{block('Unit A')}\n#{tail}").fetch(0)
       assert_match(/Possible continuation/, entry["warning"])
@@ -108,7 +107,50 @@ class ExtractorTest < Minitest::Test
   # an empty frequency row must never count as a complete list.
   def test_empty_utility_row_never_completes
     extractor = NMC::Extractor.new([], [])
-    refute extractor.send(:marked_utility_ending?, ["UTILITY SPELLS", "1/day: "])
+    refute extractor.send(:marked_utility_ending, ["UTILITY SPELLS", "1/day: "])
+    refute extractor.send(:marked_utility_ending, ["UTILITY SPELLS", "1/day: ", "Unrelated prose."])
+  end
+
+  # A completed utility list ends the profile: unrelated prose after it is
+  # dropped from the evidence and no continuation review remains.
+  def test_trailing_prose_after_utility_list_trimmed
+    base = block("Unit A")
+    text = [base, "UTILITY SPELLS", "1/day: light A", "Unrelated prose."].join("\n")
+    entry = extract(text).fetch(0)
+    assert_nil entry["warning"]
+    assert_equal [[base, "UTILITY SPELLS", "1/day: light A"].join("\n")], slices(text, entry["ranges"])
+  end
+
+  # Preserve resumed features after shared rules, but trim prose within
+  # the final part when that part contains the completed utility list.
+  def test_trailing_parts_after_a_completed_list
+    whole = block("Unit A Companion") + "\nUTILITY SPELLS\n1/day: light A"
+    rules = "Shared Rules: Unit A\nSeparate rule."
+    resumed = "1st Level: Example.\nMore text."
+    text = [whole, rules, resumed, "07"].join("\n")
+    entry = extract(text).fetch(0)
+    assert_nil entry["warning"]
+    assert_equal [whole, resumed], slices(text, entry["ranges"])
+    assert_equal [rules], slices(text, entry["shared"])
+
+    base = block("Unit A Companion")
+    kept = "1st Level: Example.\nUTILITY SPELLS\n1/day: light A"
+    text = [base, rules, "1st Level: Example.\nUTILITY SPELLS\n1/day: light A\nUnrelated prose.", "07"].join("\n")
+    entry = extract(text).fetch(0)
+    assert_nil entry["warning"]
+    assert_equal [base, kept], slices(text, entry["ranges"])
+    assert_equal [rules], slices(text, entry["shared"])
+  end
+
+  # A utility list followed by a real section is not a profile ending.
+  def test_utility_list_before_resumed_features
+    base = block("Unit A") + "\nUTILITY SPELLS\n1/day: light A"
+    ["1st Level: Example.\nIncomplete feature", "VILLAIN ACTIONS\nIncomplete action"].each do |tail|
+      text = "#{base}\n#{tail}"
+      entry = extract(text).fetch(0)
+      assert_match(/Possible continuation/, entry["warning"])
+      assert_equal [text], slices(text, entry["ranges"])
+    end
   end
 
   # Keep both pieces when a separate, named rule interrupts the profile.
