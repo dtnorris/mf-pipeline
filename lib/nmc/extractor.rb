@@ -196,23 +196,39 @@ module NMC
       sidebars
     end
 
-    # A printed casting-time marker can end a utility list without punctuation.
-    # The final frequency row may wrap across lines, omit "each", or carry an
-    # explicit parenthetical spell level. Reject empty rows and unmarked items.
-    def marked_utility_ending?(lines)
+    # A completed utility list can end a profile without punctuation. The
+    # final frequency row may wrap across lines, omit "each", or carry an
+    # explicit parenthetical spell level. Return the line index that
+    # completes the list, or nil for an empty or unmarked tail.
+    def marked_utility_ending(lines)
       heading = lines.rindex("UTILITY SPELLS")
-      return false unless heading && lines.drop(heading).none?(ACTION_SECTION)
+      return unless heading
+      return if lines.drop(heading + 1).any? { |line| line.match?(RESUME) || line.casecmp?("VILLAIN ACTIONS") }
 
       frequency = %r{\A(?:At will|[1-9]\d*/day(?: each)?): }
       tail = lines.drop(heading + 1)
       start = tail.rindex { |line| line.match?(frequency) }
-      return false unless start
-
-      row = tail.drop(start).join(" ").sub(frequency, "")
-      return false if row.strip.empty?
+      return unless start
 
       spell = /\A[a-z][a-z'’-]*(?: [a-z][a-z'’-]*)*(?: \(at [1-9]\d*(?:st|nd|rd|th) level\))? [A+]\z/
-      row.split(",", -1).all? { |item| item.strip.match?(spell) }
+      (start...tail.length).filter_map do |index|
+        row = tail[start..index].join(" ").sub(frequency, "")
+        completed = !row.strip.empty? && row.split(",", -1).all? { |item| item.strip.match?(spell) }
+        heading + 1 + index if completed
+      end.last
+    end
+
+    # Trim prose only inside the final span. A later discontiguous span may
+    # contain features following shared rules and must never be discarded.
+    def trim_trailing_prose(parts)
+      lines = parts.flatten.map(&:text)
+      completion = marked_utility_ending(lines)
+      return unless completion && completion < lines.length - 1
+
+      preceding = lines.length - parts.last.length
+      return if completion < preceding
+
+      parts[-1] = parts.last.take(completion - preceding + 1)
     end
 
     # Split interrupted profiles around companion rules. Treat a trailing
@@ -233,11 +249,14 @@ module NMC
         parts.last << line
       end
       parts.pop if parts.last.empty?
+      trim_trailing_prose(parts)
       lines = parts.flatten.map(&:text)
       warnings << "Missing Armor Class" unless lines.any?(ARMOR)
       warnings << "Missing Hit Points" unless lines.any?(HEALTH)
       warnings << "Check action boundaries" unless lines.grep(SECTION).size == 1
-      warnings << "Possible continuation" unless lines.last.match?(/[.!?]\z/) || marked_utility_ending?(lines)
+      unless lines.last.match?(/[.!?]\z/) || marked_utility_ending(lines) == lines.length - 1
+        warnings << "Possible continuation"
+      end
       actions = lines.drop_while { |text| !text.match?(SECTION) }
       if actions.grep(HEADING).any? { |text| !text.match?(RESUME) && text != text.upcase }
         warnings << "Possible embedded heading"
