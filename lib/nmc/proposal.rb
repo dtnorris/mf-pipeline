@@ -42,6 +42,20 @@ module NMC
       item.fetch("name").tr("’", "'").split.join(" ")
     end
 
+    # Waive only straight/right-curly apostrophe differences for a unique
+    # normalized body title. Keep literal names and review ambiguous matches.
+    def index_spelling_differs?(item, active)
+      name = item.fetch("name")
+      matches = item.fetch("matches")
+      return false if matches.all? { |hit| hit["name"] == name }
+
+      folded = name.tr("’", "'")
+      return true if matches.any? { |hit| hit["name"].tr("’", "'") != folded }
+
+      normalized = key(item)
+      !active.one? { |entry| key(entry) == normalized }
+    end
+
     # Record an explicit review item and all of its permissible resolutions.
     def issue(target, description, choices = [], candidates: nil)
       references = candidates || Array(target)
@@ -87,8 +101,7 @@ module NMC
           issue(ref, item["warning"] || "Missing title", %w[correct_boundary exclude])
         elsif item["matches"].empty? && @choices[ref] != "include"
           issue(ref, "Body only. Verify independent usability.", %w[include exclude correct_boundary])
-        elsif item["matches"].any? { |hit| hit["name"] != item["name"] } &&
-              @choices[ref] != "include"
+        elsif @choices[ref] != "include" && index_spelling_differs?(item, active)
           issue(ref, "Index spelling differs. Verify title.", %w[include correct_boundary])
         end
       end

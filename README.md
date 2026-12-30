@@ -177,6 +177,13 @@ a page. It checks list totals and individual matches. An incomplete
 transcription and a matching omission in the body can escape detection.
 Always verify coverage against the original.
 
+For a unique normalized body title, a straight apostrophe (U+0027) and
+a right curly apostrophe (U+2019) are equivalent for index reconciliation.
+The original body spelling supplies the catalog name, and both observed
+spellings remain in the evidence. Whitespace or other spelling differences
+and typographic mismatches involving ambiguous normalized titles still
+require review. Body, boundary and identity checks remain in force.
+
 ## Run, review and accept
 
 ```sh
@@ -241,6 +248,9 @@ bin/nmc identify "Volume A"
 After upgrading from a version without per-profile hashes, rerun `identify`
 for pending proposals if replay detects changed evidence. Accepted catalogs
 remain readable. On re-extraction, older collisions need explicit ID review.
+
+If a reconciliation rule changes a pending report, rerun `identify` and
+review the new exception references before applying editorial decisions.
 
 The whole file is checked before a revision is published. Old proposals
 stay available for comparison. Each revision has a fresh decisions path.

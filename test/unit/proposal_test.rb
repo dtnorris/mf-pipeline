@@ -34,18 +34,71 @@ class ProposalTest < Minitest::Test
     assert_empty extra.rows
   end
 
-  # Match typographic variants for coverage while requiring an explicit
-  # decision before assigning the published spelling to the catalog.
+  # A unique title may differ only in apostrophe style. Preserve both
+  # observed names and use the body spelling for the catalog.
+  def test_apostrophe_variants_preserve_original_names
+    ["Unit A’s", "Unit A's"].permutation.each do |body, index|
+      input = source([body], [{ "indexed" => "main", "name" => index }])
+      proposal = NMC::Proposal.new(input, [], nil)
+      assert_empty proposal.issues
+      assert_equal [["NPC-00001", body, "003", "Volume A"]], proposal.rows
+      assert_equal body, proposal.evidence["body"].first["name"]
+      assert_equal index, proposal.evidence["indexes"].first["name"]
+      assert_equal "B-0001", proposal.evidence["indexes"].first["match"]
+    end
+  end
+
+  # The whitespace matcher still needs explicit review for a literal
+  # difference beyond apostrophe style.
   def test_spelling_review
-    input = source(["Unit A’s"], [{ "indexed" => "main", "name" => "Unit A's" }])
+    input = source(["Unit A’s"], [{ "indexed" => "main", "name" => "Unit  A's" }])
     pending = NMC::Proposal.new(input, [], nil)
     assert_equal 1, pending.evidence.dig("coverage", "lists", "main", "matched")
+    assert_equal "Index spelling differs. Verify title.", pending.issues.fetch(0)["problem"]
     assert_empty pending.rows
     decision = { "exception" => pending.issues.fetch(0)["exception"],
                  "decision" => "include", "reason" => "Verified the printed title" }
     confirmed = NMC::Proposal.new(input, [], nil, [[decision]])
     assert_equal "Unit A’s", confirmed.rows.fetch(0)[1]
     assert_empty pending.rows
+  end
+
+  # Do not widen the existing matcher to apostrophe removal, another
+  # punctuation character, case changes, or substantive spelling changes.
+  def test_other_name_differences_remain_unmatched
+    ["Unit As", "Unit Aʼs", "Unit A-s", "unit A's", "Unit A't"].each do |index|
+      proposal = NMC::Proposal.new(source(["Unit A's"], [{ "indexed" => "main", "name" => index }]), [], nil)
+      assert_equal ["B-0001"], proposal.evidence.dig("coverage", "body_only")
+      assert_equal ["I-0001"], proposal.evidence.dig("coverage", "index_only")
+      assert_empty proposal.rows
+    end
+  end
+
+  # When two body titles share a normalized key, a typographic mismatch
+  # still requires review rather than silently blessing the index pairing.
+  def test_ambiguous_apostrophe_variants_require_review
+    titles = ["Unit A's", "Unit A’s"]
+    indexes = titles.reverse.map { |name| { "indexed" => "main", "name" => name } }
+    proposal = NMC::Proposal.new(source(titles, indexes), [], nil)
+    assert_equal titles, proposal.evidence["body"].map { |entry| entry["name"] }
+    assert_equal %w[B-0001 B-0002], proposal.issues.map { |issue| issue["target"] }
+    assert_equal ["Index spelling differs. Verify title."], proposal.issues.map { |issue| issue["problem"] }.uniq
+    assert_empty proposal.rows
+  end
+
+  # An apostrophe-equivalent index does not waive an independent
+  # continuation warning on the body profile.
+  def test_apostrophe_variant_preserves_boundary_review
+    indexes = [{ "indexed" => "main", "name" => "Unit A’s" },
+               { "indexed" => "main", "name" => "Unit B" }]
+    first = source(["Unit A's"], []).text
+    second = source(["Unit B"], []).text
+    input = leaves([first, "©\n## REACTIONS\nAnother option.\n" + second], indexes)
+    proposal = NMC::Proposal.new(input, [], nil)
+    assert_equal %w[B-0001 B-0002], proposal.evidence["indexes"].map { |entry| entry["match"] }
+    assert_equal ["B-0001"], proposal.issues.map { |issue| issue["target"] }
+    assert_match(/Possible continuation/, proposal.issues.fetch(0)["problem"])
+    assert_empty proposal.rows
   end
 
   # An editorial decision to retain both profiles cannot establish which
