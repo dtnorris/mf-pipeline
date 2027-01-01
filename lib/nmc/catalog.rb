@@ -85,7 +85,7 @@ module NMC
         workbook.verify(target, proposal.rows)
         mapping = File.join(dir, "identities.json")
         Files.save(mapping, books.merge(run.fetch("book") => proposal.evidence))
-        record = run.slice("run", "candidate", "book", "base").merge(
+        record = run.slice("run", "candidate", "book", "base", "operation").merge(
           "stage" => 1, "previous" => version, "reviewed" => hashes,
           "catalog.xlsx" => Input.hash_file(target), "identities.json" => Input.hash_file(mapping),
           "accepted_runs" => accepted.merge(run["run"] => candidate)

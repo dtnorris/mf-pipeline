@@ -16,7 +16,7 @@ module NMC
     module_function
 
     USAGE = "bin/nmc status | identify BOOK [--resume] [--dry-run] | " \
-            "review R-0001 [--apply-decisions] | accept C-0001 | enrich BOOK --dry-run [--field-preview] [--json] [--verbose]"
+            "review R-0001 [--apply-decisions] | accept C-0001 | revise-source BOOK REVIEW_JSON | enrich BOOK --dry-run [--field-preview] [--json] [--verbose]"
     CODES = { "OK" => 0, "ACCEPTED" => 0, "NO CHANGES" => 0, "DRY RUN" => 0,
               "REVIEW REQUIRED" => 2, "INCOMPLETE" => 3, "BLOCKED" => 4, "STALE" => 4, "FAILED" => 1 }.freeze
 
@@ -28,7 +28,7 @@ module NMC
       return show({ "state" => "OK", "usage" => USAGE }, json) if args == ["--help"]
 
       config = Config.new(ENV.fetch("NMC_CONFIG") { raise Error, "Set NMC_CONFIG to a private YAML file" })
-      write = args.first == "accept" || (args.first == "identify" && !args.include?("--dry-run")) ||
+      write = %w[accept revise-source].include?(args.first) || (args.first == "identify" && !args.include?("--dry-run")) ||
               args.include?("--apply-decisions")
       outcome = if write
                   File.umask(0o077)
@@ -62,6 +62,9 @@ module NMC
       in ["accept", /\AC-\d{4,}\z/ => id]
         reader
         workflow.accept(id)
+      in ["revise-source", String => book, String => review]
+        reader
+        workflow.revise_source(book, review)
       in ["enrich", String => book, "--dry-run"]
         reader
         workflow.enrichment_preflight(book)

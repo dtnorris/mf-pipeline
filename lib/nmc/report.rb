@@ -9,7 +9,8 @@ module NMC
     # for a specific run revision. Missing evidence keys raise KeyError.
     def render(run, proposal, delta, prior)
       evidence = proposal.evidence
-      lines = ["# #{run['candidate']} · #{run['book']} · Stage 1",
+      phase = run["operation"] == "source_revision" ? "Stage 1 source revision" : "Stage 1"
+      lines = ["# #{run['candidate']} · #{run['book']} · #{phase}",
                "", "Run #{run['run']} against #{run['base'].fetch('version', 'template')}",
                "Earlier candidates: #{run['history'].join(', ')}",
                "Source SHA-256: #{evidence['source']['markdown']}",

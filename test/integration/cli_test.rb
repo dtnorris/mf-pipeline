@@ -146,6 +146,69 @@ class CLITest < Minitest::Test
     assert_equal 2, accepted.size
   end
 
+  # Reorder two complete synthetic profiles on one page using reviewed
+  # byte offsets. Preserve both accepted identities and the other book.
+  def test_reviewed_source_revision
+    cli(0, "accept", cli(2, "identify", FIRST).fetch("candidate"))
+    base = cli(0, "accept", cli(2, "identify", SECOND).fetch("candidate")).fetch("candidate")
+    mapping_path = path("catalog", base, "identities.json")
+    mapping = JSON.parse(File.binread(mapping_path))
+    workbook_path = path("catalog", base, "catalog.xlsx")
+    old_workbook = File.binread(workbook_path)
+    old_text = File.read(path("sources/a.md"), encoding: "UTF-8")
+    start = old_text.byteindex("Profile A")
+    middle = old_text.byteindex("Profile B")
+    finish = old_text.bytesize
+    revised_text = old_text.byteslice(0...start) + old_text.byteslice(middle...finish) +
+                   old_text.byteslice(start...middle)
+    records = mapping.fetch(FIRST).fetch("body").map do |entry|
+      displacement = entry.fetch("name") == "Profile A" ? finish - middle : start - middle
+      ranges = entry.fetch("ranges").map { |lo, hi| [lo + displacement, hi + displacement] }
+      entry.slice("id", "name", "pdf").merge(
+        "old_ranges" => entry.fetch("ranges"), "new_ranges" => ranges,
+        "old_profile_sha256" => entry.fetch("profile_sha256"), "new_profile_sha256" => entry.fetch("profile_sha256")
+      )
+    end
+    proof = { "schema" => "mf-source-revision-review/v1", "status" => "unaccepted-candidate",
+              "base_catalog" => base, "baseline_identities_sha256" => Digest::SHA256.file(mapping_path).hexdigest,
+              "old_markdown_sha256" => Digest::SHA256.hexdigest(old_text),
+              "new_markdown_sha256" => Digest::SHA256.hexdigest(revised_text), "pdf_sha256" => nil,
+              "pages" => [{ "pdf" => 7, "printed" => "003", "permutation" => [[middle, finish], [start, middle]] }],
+              "profiles" => records }
+    add(FIRST, "a", revised_text, %w[A B])
+    cli(4, "enrich", FIRST, "--dry-run")
+    review_path = path("source-review.json")
+    File.write(review_path, JSON.generate(proof.merge("profiles" => records.take(1))))
+    cli(4, "revise-source", FIRST, review_path)
+    File.write(review_path, JSON.generate(proof))
+    NMC::Extractor.stub(:new, ->(*) { raise "Discovery called during source revision" }) do
+      run = cli(2, "revise-source", FIRST, review_path)
+      candidate = run.fetch("candidate")
+      cli(2, "review", run.fetch("run"))
+      cli(4, "review", run.fetch("run"), "--apply-decisions")
+      candidate_workbook = path("work", run.fetch("workbook"))
+      assert_equal old_workbook, File.binread(candidate_workbook)
+      File.binwrite(candidate_workbook, old_workbook + " ")
+      cli(4, "accept", candidate)
+      File.binwrite(candidate_workbook, old_workbook)
+      assert_equal base, cli(0, "status").dig("accepted", "version")
+      File.write(path("sources/a.md"), revised_text + "changed")
+      cli(4, "accept", candidate)
+      File.write(path("sources/a.md"), revised_text)
+      cli(0, "accept", candidate)
+      assert_equal old_workbook, File.binread(path("catalog", candidate, "catalog.xlsx"))
+      accepted_mapping = JSON.parse(File.binread(path("catalog", candidate, "identities.json")))
+      assert_equal mapping.fetch(SECOND), accepted_mapping.fetch(SECOND)
+      assert_equal mapping.fetch(FIRST).fetch("decisions"), accepted_mapping.fetch(FIRST).fetch("decisions")
+      assert_equal Digest::SHA256.file(review_path).hexdigest,
+                   accepted_mapping.fetch(FIRST).fetch("source_revisions").last.fetch("sha256")
+      assert_equal 2, cli(0, "enrich", FIRST, "--dry-run").fetch("verified_profiles")
+      cli(4, "revise-source", FIRST, review_path)
+    end
+    assert_equal mapping, JSON.parse(File.binread(mapping_path))
+    assert_equal "NO CHANGES", cli(0, "identify", FIRST)["state"]
+  end
+
   # Prove uninterrupted correction, immutable revisions, repeat and reprint.
   def test_operator_journey
     text = add(FIRST, "a", page(7, "003", block("Profile A") + block("Profile B") + "trailing\n"), %w[A B])
