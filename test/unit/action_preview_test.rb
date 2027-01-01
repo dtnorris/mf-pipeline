@@ -165,4 +165,43 @@ class ActionPreviewTest < Minitest::Test
     assert_nil malformed.fetch("AB").fetch("value")
   end
 
+  # A capitalized location after a wrapped locative phrase is prose, not
+  # an additional trait or action, even if another sentence follows.
+  def test_wrapped_location_continuations
+    result = preview(<<~TEXT)
+      Far Sight. The sentinel can see into the
+      Crystal Hall.
+      ACTIONS
+      Passage. The sentinel moves to the
+      Crystal Hall. It returns at dawn.
+      Jab. The sentinel attacks.
+    TEXT
+    assert_equal({ "X" => false, "AB" => 2, "AC" => 0, "AD" => 0,
+                   "AE" => 0, "AF" => 0, "AH" => 1 }, values(result))
+    traits = result.fetch("AH").fetch("source")
+    assert_equal ["Far Sight"], traits.map { |entry| entry.fetch("name") }
+    assert_includes traits.first.fetch("body"), "into the Crystal Hall."
+    actions = result.fetch("AB").fetch("source")
+    assert_equal ["Passage", "Jab"], actions.map { |entry| entry.fetch("name") }
+    assert_includes actions.first.fetch("body"), "to the Crystal Hall. It returns at dawn."
+  end
+
+  # Complete sentences and explicitly qualified option labels remain
+  # independent options; a section boundary clears continuation context.
+  def test_location_name_as_real_option
+    result = preview(<<~TEXT)
+      ACTIONS
+      Flight. The sentinel moves to the tower.
+      Crystal Hall. The sentinel projects a shape.
+      Shift. The sentinel moves to the
+      Gate (1/Day). The sentinel opens a portal.
+      REACTIONS
+      Parry. The sentinel blocks an attack.
+    TEXT
+    assert_equal 4, result.fetch("AB").fetch("value")
+    assert_equal 1, result.fetch("AD").fetch("value")
+    assert_equal ["Flight", "Crystal Hall", "Shift", "Gate"],
+                 result.fetch("AB").fetch("source").map { |entry| entry.fetch("name") }
+  end
+
 end

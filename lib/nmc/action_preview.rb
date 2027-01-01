@@ -116,8 +116,8 @@ module NMC
           line += " " + lines.shift
         end
         match = line.match(TITLE)
-        # A wrapped reference to an already named option at the end of an
-        # incomplete sentence is not a second option in this section.
+        # A wrapped reference or place name completing an incomplete
+        # sentence is not a second option in this section.
         if match && continuation_reference?(match, line, current, lines)
           current["body"] += " " + line
         elsif match
@@ -157,11 +157,16 @@ module NMC
       true
     end
 
-    # A bare, previously declared name can end a wrapped sentence. Require
-    # an incomplete prior clause and no following rules text; a genuine
-    # option with its own body in a second context remains separately counted.
+    # A plain name after "to the" or "into the" completes an unfinished
+    # locative phrase, even when another sentence follows its first period.
+    # Otherwise preserve the narrower previously declared option-reference
+    # rule. Do not swallow qualified or explicitly numbered option labels.
     def continuation_reference?(match, line, current, lines)
-      current && match.end(0) == line.length &&
+      return false unless current
+      return true if match[0].strip == "#{match[1]}." &&
+                     current["body"].match?(/\b(?:to|into) the\z/i)
+
+      match.end(0) == line.length &&
         current["body"].match?(/\b(?:by|uses?|using|with|from|of|to|and|or)\z/i) &&
         @entries.any? { |entry| entry["name"] == match[1] && !entry["body"].empty? } &&
         (lines.empty? || SECTIONS.key?(lines.first) || lines.first.match?(TITLE))
