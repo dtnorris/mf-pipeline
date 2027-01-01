@@ -131,6 +131,11 @@ class CLITest < Minitest::Test
       assert_equal 2, result.fetch("verified_profiles")
       assert_equal run.fetch("candidate"), result.fetch("base")
       assert_equal result, cli(0, "enrich", FIRST, "--dry-run")
+      preview = cli(0, "enrich", FIRST, "--dry-run", "--field-preview").fetch("field_preview")
+      assert_equal 70, preview.fetch("positions")
+      assert_equal 2, preview.fetch("summary").fetch("AG").fetch("deferred")
+      assert_equal 2, preview.fetch("summary").fetch("X").fetch("pending")
+      assert_equal %w[NPC-00001 NPC-00002], preview.fetch("rows").map { |row| row.fetch("id") }
     end
     after = Dir.glob(path("**", "*"), File::FNM_DOTMATCH).select { |file| File.file?(file) }
                .to_h { |file| [file, Digest::SHA256.file(file).hexdigest] }

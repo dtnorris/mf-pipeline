@@ -4,12 +4,12 @@ Build a reviewable NPC Master Catalog (NMC) from one publication at a time.
 Stage 1 writes four text cells per new entry on Sheet1. They hold the
 persistent NPC-ID, published name, starting printed page and exact Book
 Library name. All other fields remain blank on new rows. No inference,
-enrichment, assessment, Git operations or network services run here.
+accepted enrichment, assessment, Git operations or network services run here.
 
 The [design repository][design] defines the schema and acceptance rules.
 Stage 1 targets the v0.2.1 blank template, NMCMCD v1.0.1 and the v1.0
-operator interface. Stage 2 input preflight introduces the first step toward
-NMCMCD v1.1.0 and the v1.1 workflow; it does not perform enrichment.
+operator interface. Stage 2 input preflight and field preview target
+NMCMCD v1.1.0 and the v1.1 workflow; they do not accept enrichment.
 
 ## Install and test
 
@@ -320,6 +320,19 @@ unverified source, missing profile hash, invalid range or mismatched mapping
 blocks the command. Changes to the confirmed edition or bound source inputs
 block the preflight; unrelated registry changes and resolver diagnostics follow
 the existing Stage 1 binding rule.
+
+### Read-only field preview
+
+After accepted input preflight succeeds, use
+`bin/nmc enrich "Volume A" --dry-run --field-preview --json`
+to inspect proposed core, metadata, defense, ability and movement outcomes
+under NMCMCD v1.1.0. This preview supports the Flee-style layout and reports
+all 35 Stage 2 positions with per-field status, evidence, and grouped unknown
+reasons. AG is deferred. Spellcasting and action-economy counts (X, AB–AF,
+AH) are explicitly pending, not zero or qualified nulls. Some source variants
+remain unknown. No workbook, generation, run, or accepted evidence is written;
+the preview is not a candidate for acceptance. Redirect the JSON only to a
+private qualification workspace.
 
 [design]: https://github.com/dtnorris/monster-finder-design
 [reader]: https://github.com/dtnorris/af-source-md
