@@ -410,6 +410,17 @@ module NMC
     # known absence from unknown categories and preserve qualified source text.
     def defense_fields(defenses)
       resist, immune, vulnerable, conditions = defenses
+      # The verified color v1.1 edition prints the same nonstandard label
+      # under both distinct immunity headings. Retain the literal condition
+      # label rather than assuming the publisher meant "poisoned".
+      if @library["Name"] == "Flee Mortals" &&
+         @library["edition"] == "Color v1.1, ISBN 978-1-7375124-5-5" &&
+         immune["raw"] == "poison" && conditions["raw"] == "poison"
+        conditions = conditions.merge(
+          "items" => ["poison"], "keys" => ["poison"],
+          "note" => "Published nonstandard condition label preserved verbatim; not normalized to poisoned"
+        )
+      end
       %w[AI AK].zip([resist, vulnerable]).each do |column, category|
         if category["keys"]
           put(column, category["keys"].size, "derived", "Distinct damage descriptors", category["raw"])
@@ -433,7 +444,9 @@ module NMC
       else
         published("AL", rendered, categories.map { |_, category| category["raw"] })
       end
-      if conditions["items"]
+      if conditions["note"]
+        put("AM", conditions.fetch("items").join("; "), "published", conditions.fetch("note"), conditions["raw"])
+      elsif conditions["items"]
         published("AM", conditions["items"].empty? ? "None" : conditions["items"].join("; "), conditions["raw"])
       else
         unknown("AM", "Unresolved condition descriptors", conditions["raw"])

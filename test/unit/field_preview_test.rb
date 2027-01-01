@@ -251,6 +251,27 @@ class FieldPreviewTest < Minitest::Test
     assert_equal "poison", result.fetch("AM").fetch("source")
   end
 
+  # Preserve the exact dual label only under the verified publisher edition.
+  # Different books, editions or a condition-only occurrence remain unknown.
+  def test_verified_dual_poison_label
+    text = "Test creature CR 1 Soldier\nSmall Beast, Neutral\nArmor Class 12 Hit Points 5 (1d8) Speed 20 ft.\n#{scores}\nDamage Immunities poison\nCondition Immunities poison\nSenses passive Perception 10\nProficiency Bonus +2"
+    library = { "Name" => "Flee Mortals", "edition" => "Color v1.1, ISBN 978-1-7375124-5-5" }
+    result = fields(text, library: library)
+    assert_equal "poison", result.fetch("AM").fetch("value")
+    assert_equal "published", result.fetch("AM").fetch("status")
+    assert_equal "poison", result.fetch("AM").fetch("source")
+    assert_match(/preserved verbatim/, result.fetch("AM").fetch("reason"))
+    assert_equal 2, result.fetch("AJ").fetch("value")
+    assert_equal %w[poison poison], result.fetch("AJ").fetch("source")
+    assert_equal "Resistance: None | Immunity: poison | Vulnerability: None", result.fetch("AL").fetch("value")
+
+    assert_nil fields(text, library: library.merge("edition" => "Other")).fetch("AM").fetch("value")
+    assert_nil fields(text, library: library.merge("Name" => "Other")).fetch("AJ").fetch("value")
+    assert_nil fields(text.sub("Damage Immunities poison\n", ""), library: library).fetch("AM").fetch("value")
+    assert_equal "poisoned", fields(text.sub("Condition Immunities poison", "Condition Immunities poisoned"),
+                                    library: library).fetch("AM").fetch("value")
+  end
+
   # Six separate labels and a Markdown table carry scores, not modifiers.
   def test_table_ability_layout
     text = <<~TEXT
