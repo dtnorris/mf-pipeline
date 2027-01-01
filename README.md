@@ -350,3 +350,16 @@ No editorial decisions can be applied to this candidate. The workbook is
 copied byte-for-byte; the immutable successor binds the reviewed proof and
 revised profile evidence in its identity mapping. Do not edit accepted
 generations. A source revision is not Stage 2 enrichment acceptance.
+
+### Reviewed action timing
+
+An optional private `nmc-action-timing-review/v1` JSON review can be supplied
+with `bin/nmc enrich "Volume A" --dry-run --field-preview --action-review /private/timing.json`.
+Bind it to the book, edition, Markdown and PDF hashes, reviewer, and a
+nonempty list of records with accepted NPC ID, profile hash, exact feature
+label, action column (AB, AC, AD or AH), basis (publisher_rule or
+owner_interpretation), locator and reason. Only otherwise-unclassified
+feature timing may be reviewed. Duplicate, stale, conflicting or unused
+records block the preview. Exact review bytes and digest are retained in
+preview evidence alongside the reviewed option. Without this input the
+existing deterministic preview is unchanged.

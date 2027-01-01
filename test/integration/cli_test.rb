@@ -149,6 +149,7 @@ class CLITest < Minitest::Test
   # Reorder two complete synthetic profiles on one page using reviewed
   # byte offsets. Preserve both accepted identities and the other book.
   def test_reviewed_source_revision
+    add(FIRST, "a", page(7, "003", block("Profile A CR 1 Minion") + block("Profile B")), %w[A B])
     cli(0, "accept", cli(2, "identify", FIRST).fetch("candidate"))
     base = cli(0, "accept", cli(2, "identify", SECOND).fetch("candidate")).fetch("candidate")
     mapping_path = path("catalog", base, "identities.json")
@@ -207,6 +208,59 @@ class CLITest < Minitest::Test
     end
     assert_equal mapping, JSON.parse(File.binread(mapping_path))
     assert_equal "NO CHANGES", cli(0, "identify", FIRST)["state"]
+  end
+
+  # Exercise approved timing only for otherwise-unclassified features.
+  # Invalid, stale, conflicting and unmatched decisions must block the CLI.
+  def test_reviewed_action_timing_preview
+    text = block("Profile A").sub("ACTIONS\nTest. Text.\n", <<~TEXT)
+      Senses passive Perception 10
+      Proficiency Bonus +2
+      FEATURES
+      3rd Level: Strike (3/Day). The sentinel attacks.
+      5th Level: Ready (1/Day). As an action, the sentinel prepares.
+    TEXT
+    add(FIRST, "a", page(7, "003", text), ["A"])
+    base = cli(0, "accept", cli(2, "identify", FIRST).fetch("candidate")).fetch("candidate")
+    accepted = JSON.parse(File.binread(path("catalog", base, "identities.json"))).fetch(FIRST)
+    library = accepted.fetch("source").fetch("library")
+    entry = accepted.fetch("body").first
+    record = { "id" => entry.fetch("id"), "profile_sha256" => entry.fetch("profile_sha256"),
+               "label" => "3rd Level: Strike (3/Day).", "column" => "AC",
+               "basis" => "owner_interpretation", "locator" => "Fixture page 003",
+               "reason" => "Reviewed fixture classification" }
+    proof = { "schema" => "nmc-action-timing-review/v1", "book" => FIRST,
+              "edition" => library.fetch("edition"), "markdown_sha256" => library.fetch("sha256"),
+              "pdf_sha256" => nil, "reviewer" => "Fixture owner", "records" => [record] }
+    review_path = path("timing-review.json")
+    args = ["enrich", FIRST, "--dry-run", "--field-preview"]
+    original = cli(0, *args).fetch("field_preview")
+    assert_equal "unknown", original.fetch("rows").first.fetch("fields").fetch("AC").fetch("status")
+    [
+      proof.merge("markdown_sha256" => "stale"),
+      proof.merge("records" => [record.merge("profile_sha256" => "stale")]),
+      proof.merge("records" => [record.merge("label" => "Missing.")]),
+      proof.merge("records" => [record.merge("label" => "5th Level: Ready (1/Day).")]),
+      proof.merge("records" => [record.merge("column" => "AE")]),
+      proof.merge("records" => [record, record])
+    ].each do |invalid|
+      File.write(review_path, JSON.generate(invalid))
+      cli(4, *args, "--action-review", review_path)
+    end
+    File.write(review_path, JSON.generate(proof))
+    preview_args = args + ["--action-review", review_path]
+    result = cli(0, *preview_args).fetch("field_preview")
+    fields = result.fetch("rows").first.fetch("fields")
+    assert_equal 1, fields.fetch("AB").fetch("value")
+    assert_equal 1, fields.fetch("AC").fetch("value")
+    assert_equal 0, fields.fetch("AD").fetch("value")
+    assert_equal 0, fields.fetch("AH").fetch("value")
+    assert_equal record, fields.fetch("AC").fetch("source").first.fetch("timing_review")
+    assert_equal Digest::SHA256.file(review_path).hexdigest,
+                 result.fetch("action_timing_review").fetch("sha256")
+    assert_equal result, cli(0, *preview_args).fetch("field_preview")
+    assert_equal original, cli(0, *args).fetch("field_preview")
+    assert_equal base, cli(0, "status").dig("accepted", "version")
   end
 
   # Prove uninterrupted correction, immutable revisions, repeat and reprint.

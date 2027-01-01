@@ -114,7 +114,7 @@ module NMC
     end
 
     # Change only explicitly reviewed ranges and hashes. Require every
-    # affected profile to be reviewed; preserve shared-rule bytes and names.
+    # affected profile to be reviewed; preserve shared-rule bytes and original title lines (including CR/role).
     def revise(entry, record, regions, old_text, new_text)
       ranges = entry.fetch("ranges")
       affected = ranges.any? do |lo, hi|
@@ -137,7 +137,8 @@ module NMC
       unless revised.is_a?(Array) && revised.any? &&
              (ranges + revised).all? { |span| span.is_a?(Array) && span.size == 2 && span.all?(Integer) &&
                                              left <= span[0] && span[0] < span[1] && span[1] <= right } &&
-             new_text.byteslice(revised.first[0]...revised.first[1]).lines.first.to_s.strip == entry.fetch("name")
+             new_text.byteslice(revised.first[0]...revised.first[1]).lines.first ==
+               old_text.byteslice(ranges.first[0]...ranges.first[1]).lines.first
         raise Error, "Revised profile leaves its reviewed region or changes title"
       end
       entry["ranges"], entry["profile_sha256"] = record.values_at("new_ranges", "new_profile_sha256")
