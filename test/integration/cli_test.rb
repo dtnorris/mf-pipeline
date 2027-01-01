@@ -115,6 +115,32 @@ class CLITest < Minitest::Test
           { "run" => "R-0001", "candidate" => candidate, "decisions" => entries })
   end
 
+  # Verify the public Stage 1 handoff to the read-only Stage 2 gate.
+  # A successful preflight must neither rediscover profiles nor write files.
+  def test_accepted_enrichment_preflight
+    cli(4, "enrich", FIRST, "--dry-run")
+    run = cli(2, "identify", FIRST)
+    cli(0, "accept", run.fetch("candidate"))
+    snapshot = Dir.glob(path("**", "*"), File::FNM_DOTMATCH).select { |file| File.file?(file) }
+                  .to_h { |file| [file, Digest::SHA256.file(file).hexdigest] }
+
+    NMC::Extractor.stub(:new, ->(*) { raise "Discovery called during enrichment" }) do
+      result = cli(0, "enrich", FIRST, "--dry-run")
+      assert_equal "DRY RUN", result.fetch("state")
+      assert_equal 2, result.fetch("stage")
+      assert_equal 2, result.fetch("verified_profiles")
+      assert_equal run.fetch("candidate"), result.fetch("base")
+      assert_equal result, cli(0, "enrich", FIRST, "--dry-run")
+    end
+    after = Dir.glob(path("**", "*"), File::FNM_DOTMATCH).select { |file| File.file?(file) }
+               .to_h { |file| [file, Digest::SHA256.file(file).hexdigest] }
+    assert_equal snapshot, after
+    cli(4, "enrich", FIRST)
+    add(FIRST, "a", page(7, "003", block("Profile A").sub("Speed 1", "Speed 2") + block("Profile B")), %w[A B])
+    cli(4, "enrich", FIRST, "--dry-run")
+    assert_equal 2, accepted.size
+  end
+
   # Prove uninterrupted correction, immutable revisions, repeat and reprint.
   def test_operator_journey
     text = add(FIRST, "a", page(7, "003", block("Profile A") + block("Profile B") + "trailing\n"), %w[A B])

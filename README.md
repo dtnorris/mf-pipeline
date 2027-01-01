@@ -7,8 +7,9 @@ Library name. All other fields remain blank on new rows. No inference,
 enrichment, assessment, Git operations or network services run here.
 
 The [design repository][design] defines the schema and acceptance rules.
-This version targets the v0.2.1 blank template, NMCMCD v1.0.1 and the v1.0
-operator interface.
+Stage 1 targets the v0.2.1 blank template, NMCMCD v1.0.1 and the v1.0
+operator interface. Stage 2 input preflight introduces the first step toward
+NMCMCD v1.1.0 and the v1.1 workflow; it does not perform enrichment.
 
 ## Install and test
 
@@ -303,8 +304,22 @@ Stage 1 accepts additions and updated evidence. An existing identity with
 a changed name, page or ambiguous locator needs manual reconciliation.
 This version supports one Markdown file per edition. It has no general
 PDF table parser, segmented-book workflow, workbook migration or support
-for subsequent stages. Owner review remains essential even for a clean
+for subsequent-stage writes. Owner review remains essential even for a clean
 proposal.
+
+## Stage 2 input preflight
+
+The first Stage 2 increment targets NMCMCD v1.1.0 and the v1.1 pipeline and
+operator contracts. Run `bin/nmc enrich "Volume A" --dry-run` only after
+Stage 1 is accepted. This checks the current source binding, accepted identity
+mapping, and every separately framed, half-open UTF-8 profile byte range and
+hash. It does not discover profiles again, resolve shared rules, allocate IDs,
+write candidate files, or calculate field values. A successful result is
+`DRY RUN` with a verified profile count, not an accepted enrichment. An
+unverified source, missing profile hash, invalid range or mismatched mapping
+blocks the command. Changes to the confirmed edition or bound source inputs
+block the preflight; unrelated registry changes and resolver diagnostics follow
+the existing Stage 1 binding rule.
 
 [design]: https://github.com/dtnorris/monster-finder-design
 [reader]: https://github.com/dtnorris/af-source-md

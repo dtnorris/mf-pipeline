@@ -15,7 +15,8 @@ module NMC
 
     # Resolve one edition, including any filename discovery. Raise Error on
     # ambiguity, unverified pins, malformed indexes or missing page evidence.
-    def initialize(config, book)
+    # Accepted-range consumers need verified bytes and binding, not discovery.
+    def initialize(config, book, accepted_ranges: false)
       @book = book
       library = Input.read(config.path("library"))
       raise Error, "Expected a list of Book Library rows" unless library.is_a?(Array)
@@ -47,7 +48,7 @@ module NMC
         @binding["pdf"] = Input.hash_file(rooted(config.path("pdf_root"), "pdf"))
         raise Error, "PDF revision differs from the confirmed edition" unless @binding["pdf"] == @row["pdf_sha256"]
       end
-      @pages = split_pages(source.page_marker_offset)
+      @pages = split_pages(source.page_marker_offset) unless accepted_ranges
       @indexes = read_indexes(File.dirname(config.path("library")))
     end
 
