@@ -16,7 +16,7 @@ module NMC
     module_function
 
     USAGE = "bin/nmc status | identify BOOK [--resume] [--dry-run] | " \
-            "review R-0001 [--apply-decisions] | accept C-0001 | revise-source BOOK REVIEW_JSON | enrich BOOK --dry-run [--field-preview] [--json] [--verbose]"
+            "review R-0001 [--apply-decisions] | accept C-0001 | revise-source BOOK REVIEW_JSON | enrich BOOK --dry-run [--field-preview [--action-review REVIEW_JSON]] [--json] [--verbose]"
     CODES = { "OK" => 0, "ACCEPTED" => 0, "NO CHANGES" => 0, "DRY RUN" => 0,
               "REVIEW REQUIRED" => 2, "INCOMPLETE" => 3, "BLOCKED" => 4, "STALE" => 4, "FAILED" => 1 }.freeze
 
@@ -71,6 +71,9 @@ module NMC
       in ["enrich", String => book, "--dry-run", "--field-preview"]
         reader
         workflow.enrichment_preflight(book, fields: true)
+      in ["enrich", String => book, "--dry-run", "--field-preview", "--action-review", String => review]
+        reader
+        workflow.enrichment_preflight(book, fields: true, action_review: File.read(review, encoding: "UTF-8"))
       in ["identify", String => book, *flags] if (flags - %w[--resume --dry-run]).empty? && flags.uniq == flags
         reader
         workflow.identify(book, resume: flags.include?("--resume"), dry: flags.include?("--dry-run"))

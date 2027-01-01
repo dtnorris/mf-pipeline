@@ -78,7 +78,7 @@ module NMC
 
     # Verify accepted input for Stage 2 without discovery, ID allocation,
     # candidate creation or workbook changes. Return an input-only dry run.
-    def enrichment_preflight(book, fields: false)
+    def enrichment_preflight(book, fields: false, action_review: nil)
       accepted = @catalog.books.fetch(book) { raise Error, "Stage 1 is not accepted for #{book}" }
       source = Source.new(@config, book, accepted_ranges: true)
       profiles = AcceptedProfiles.new(source, accepted, @catalog.workbook.rows)
@@ -86,7 +86,7 @@ module NMC
                   "verified_profiles" => profiles.entries.size, "source" => source.binding,
                   "next" => "Stage 2 acceptance is not available yet" }
       if fields
-        details["field_preview"] = FieldPreview.for_book(profiles.entries, source.binding.fetch("library"))
+        details["field_preview"] = FieldPreview.for_book(profiles.entries, source.binding.fetch("library"), action_review: action_review)
       end
       result("DRY RUN", details)
     end

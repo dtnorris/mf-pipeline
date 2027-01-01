@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require "digest"
+require "json"
 require_relative "action_preview"
+require_relative "action_timing_review"
 
 module NMC
   # Read-only Stage 2 field outcomes for the accepted Flee-style stat-block
@@ -20,7 +23,7 @@ module NMC
 
     # Extract each supported field from independently verified profile spans.
     # Return explicit outcomes for all 35 positions, including deferred AG.
-    def initialize(profile, library)
+    def initialize(profile, library, reviewed_features: [])
       @identity = profile.fetch("identity")
       @library = library
       lines = profile.fetch("spans").join("\n").lines.map do |line|
@@ -37,7 +40,7 @@ module NMC
       anatomy
       statistics
       abilities_and_defenses
-      @fields.merge!(ActionPreview.new(profile, library).result)
+      @fields.merge!(ActionPreview.new(profile, library, reviewed_features: reviewed_features).result)
     end
 
     # Return versioned field outcomes with accepted locators and digest.
@@ -51,8 +54,12 @@ module NMC
 
     # Reconcile per-column counts without treating the preview as acceptance.
     # The caller supplies only profiles verified by AcceptedProfiles.
-    def self.for_book(profiles, library)
-      rows = profiles.map { |profile| new(profile, library).result }
+    def self.for_book(profiles, library, action_review: nil)
+      review = ActionTimingReview.new(profiles, library, action_review) if action_review
+      rows = profiles.map do |profile|
+        records = review ? review.for_profile(profile.fetch("identity").fetch("id")) : []
+        new(profile, library, reviewed_features: records).result
+      end
       summary = COLUMNS.to_h do |column|
         [column, rows.map { |row| row.fetch("fields").fetch(column).fetch("status") }.tally]
       end
@@ -64,8 +71,10 @@ module NMC
       groups = unresolved.group_by { |column, reason, _| [column, reason] }.map do |(column, reason), items|
         { "column" => column, "reason" => reason, "count" => items.size, "ids" => items.map(&:last) }
       end
-      { "schema" => "nmc-field-preview/v1", "definition" => "NMCMCD/v1.1.0",
-        "positions" => rows.size * COLUMNS.size, "summary" => summary, "unknown_groups" => groups, "rows" => rows }
+      result = { "schema" => "nmc-field-preview/v1", "definition" => "NMCMCD/v1.1.0",
+                 "positions" => rows.size * COLUMNS.size, "summary" => summary, "unknown_groups" => groups, "rows" => rows }
+      result["action_timing_review"] = review.evidence if review
+      result
     end
 
     private

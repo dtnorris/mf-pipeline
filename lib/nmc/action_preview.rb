@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "error"
+
 module NMC
   # Read-only option evidence from the accepted primary stat-block spans.
   # Layout support is bounded; ambiguous source yields unknown, not zero.
@@ -20,8 +22,9 @@ module NMC
     TITLE = /\A(?:(?:\d+(?:st|nd|rd|th) Level|Action \d+):\s+)?\*?(#{TITLE_WORD}(?:[ ,]+(?:#{TITLE_WORD}|#{SMALL_WORDS}\b))*[!?]*)(?:\s*\([^()]*\))*\s*(?:\.(?=\s|\z)|(?<=[!?])(?=\s|\z))\s*/
     GRANT = /\b(?:can |may )?(?:use|uses) (?:a|their|its|his|her) reaction\b/i
 
-    # Accept primary spans, library binding and the accepted identity only.
-    def initialize(profile, library)
+    # Accept primary spans, library binding, accepted identity and validated
+    # feature-timing decisions. Unused decisions raise Error.
+    def initialize(profile, library, reviewed_features: [])
       @library = library
       @identity = profile.fetch("identity")
       @lines = profile.fetch("spans").join("\n").lines.map do |line|
@@ -33,6 +36,7 @@ module NMC
       @utility = []
       @villain_intro = []
       @unknown = {}
+      @reviewed_features = reviewed_features.dup
     end
 
     # Return seven typed field outcomes and their private source evidence.
@@ -64,10 +68,17 @@ module NMC
         category = trait_category(entry) if %w[AH features].include?(category)
         options[category] << entry if category
       end
+      raise Error, "Unused reviewed feature timing" unless @reviewed_features.empty?
+
       utility_spells(options, spells)
       results = %w[AB AC AD AE AH].to_h do |column|
         entries = options[column].uniq { |entry| entry.fetch("name").downcase }
-        [column, @unknown[column] || field(entries.size, "derived", "Distinct published options", entries)]
+        reason = if entries.any? { |entry| entry.key?("timing_review") }
+                   "Distinct options including reviewed feature timing"
+                 else
+                   "Distinct published options"
+                 end
+        [column, @unknown[column] || field(entries.size, "derived", reason, entries)]
       end
       results["X"] = if spells.any?
                        field(true, "published", "Explicit spell designation or grant", spells)
@@ -210,6 +221,9 @@ module NMC
         return "AH" if body.match?(/\AWhen\b|\bno action required\b/i) && !body.match?(GRANT)
         return "AH" if body.match?(/\AWhen\b/i) && body.match?(/\b(?:each (?:ally|creature)|the target)\b/i)
 
+        reviewed = reviewed_timing(entry)
+        return reviewed if reviewed
+
         mark_unknown(%w[AB AC AD AH], "Unclassified level-gated feature", entry)
         return nil
       end
@@ -217,6 +231,17 @@ module NMC
         mark_unknown(%w[AD AH], "Unresolved reaction actor in trait", entry)
       end
       "AH"
+    end
+
+    # Consume an exact reviewed label only at the otherwise-unclassified
+    # feature fallback. Explicit published timing always takes precedence.
+    def reviewed_timing(entry)
+      record = @reviewed_features.find { |item| item.fetch("label") == entry.fetch("label") }
+      return unless record
+
+      @reviewed_features.delete(record)
+      entry["timing_review"] = record
+      record.fetch("column")
     end
 
     # Parse the publisher's explicit casting-time symbols, not spell names
@@ -277,6 +302,8 @@ module NMC
 
     # Structural ambiguity affects all seven action outcomes, not core fields.
     def blocked(reason)
+      raise Error, "Reviewed feature timing cannot be applied to a blocked layout" unless @reviewed_features.empty?
+
       COLUMNS.to_h { |column| [column, field(nil, "unknown", reason, @sections)] }
     end
   end
