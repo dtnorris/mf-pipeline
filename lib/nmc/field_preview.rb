@@ -152,36 +152,88 @@ module NMC
         modes[mode] = match[2].to_i
       end
       unresolved = []
+      evidence = [speed]
+      variable_flight = false
       conditional.each do |clause|
         case clause
         when /\Ahover\z/i, /\A(?:fly\s+\d+\s*ft\.?\s+in .+|\d+\s+in .+)\z/i
           # Explicitly conditional alternate movement does not change primary.
-        when /\Asee .*\b(?:Fly|Flight|Wings)\b/i
-          unresolved << "fly"
+        when /\Asee (.+)\z/i
+          reference = referenced_rule(Regexp.last_match(1))
+          resolution = movement_reference(reference, modes)
+          if resolution
+            evidence << resolution.fetch("source")
+            variable_flight ||= resolution.fetch("formula")
+          elsif clause.match?(/\b(?:Fly|Flight|Wings)\b/i)
+            unresolved << "fly"
+          else
+            unresolved.concat(SPEEDS.keys)
+          end
         else
           unresolved.concat(SPEEDS.keys)
         end
       end
+      evidence = speed if evidence.one?
       SPEEDS.each do |mode, column|
         if unresolved.include?(mode)
-          unknown(column, "Referenced or unclear movement rule", speed)
+          unknown(column, "Referenced or unclear movement rule", evidence)
+        elsif mode == "fly" && variable_flight
+          put(column, nil, "formula", "Nonconstant flying speed", evidence)
         elsif modes.key?(mode)
-          published(column, modes.fetch(mode), speed)
+          published(column, modes.fetch(mode), evidence)
         else
-          put(column, 0, "absence", "Mode omitted from complete movement declaration", speed)
+          put(column, 0, "absence", "Mode omitted from complete movement declaration", evidence)
         end
       end
       walk, fly = %w[AT AU].map { |column| @fields.fetch(column).fetch("value") }
       if walk && fly
-        put("I", [walk, fly].max, "derived", "Maximum normal walking/flying speed", speed)
+        put("I", [walk, fly].max, "derived", "Maximum normal walking/flying speed", evidence)
+      elsif walk && @fields.fetch("AU").fetch("status") == "formula"
+        put("I", nil, "formula", "Walking/flying maximum depends on flying formula", evidence)
       else
-        unknown("I", "Walking/flying maximum unresolved", speed)
+        unknown("I", "Walking/flying maximum unresolved", evidence)
       end
       if unresolved.any?
-        unknown("AY", "Referenced or unclear movement rule", speed)
+        unknown("AY", "Referenced or unclear movement rule", evidence)
       else
-        published("AY", conditional.any? { |clause| clause.casecmp?("hover") }, speed)
+        published("AY", conditional.any? { |clause| clause.casecmp?("hover") }, evidence)
       end
+    end
+
+    # Locate an explicitly named in-block trait, never a linked sidebar.
+    # Keep the immediately following text only until a named action section.
+    def referenced_rule(name)
+      body = @text[/\b#{Regexp.escape(name)}\.\s+(.+)/i, 1]
+      body&.split(/\b(?:ACTIONS|BONUS ACTIONS|REACTIONS|FEATURES|VILLAIN ACTIONS|LEGENDARY ACTIONS|LAIR ACTIONS|UTILITY SPELLS)\b/, 2)&.first
+    end
+
+    # Recognize only the observed formula, conditional flight, and published
+    # natural-state walking configuration. Other references remain unknown.
+    def movement_reference(rule, modes)
+      return unless rule
+
+      first = rule.split(/(?<=\.)\s+/, 2).first
+      return unless first
+
+      if first.match?(/\A.+ has a flying speed of \d+\s*[×x]\s*PB feet\.\z/i) && !modes.key?("fly")
+        return { "formula" => true, "source" => first }
+      end
+      if first.match?(/\A.+ gains a flying speed equal to (?:their|its) walking speed if .+\.\z/i) && !modes.key?("fly")
+        return { "formula" => false, "source" => first }
+      end
+      # Natural-state limb count and per-leg speed corroborate the declared
+      # walking speed; transforming later does not change the primary block.
+      natural = rule[/\bIn (?:their|its) natural state, [^.]*?\b(one|two|three|four|five|six|seven|eight|nine|\d+) legs?\b[^.]*\./i]
+      per_leg = rule[/\bLegs\.\s+Each leg gives .+? a cumulative walking speed of (\d+) feet\./i]
+      return unless natural && per_leg
+
+      words = %w[zero one two three four five six seven eight nine]
+      legs = natural[/\b(one|two|three|four|five|six|seven|eight|nine|\d+) legs?\b/i, 1].downcase
+      count = words.index(legs) || legs.to_i
+      distance = per_leg[/\b(\d+) feet\./, 1].to_i
+      return unless count.positive? && distance.positive? && modes["walk"] == count * distance
+
+      { "formula" => false, "source" => [natural, per_leg] }
     end
 
     # Normalize explicit type, tags, size and challenge rating without using
@@ -195,9 +247,8 @@ module NMC
           published("G", rating.size == 1 ? rating.first : rating.first.fdiv(rating.last), role[0])
         end
         @publisher_role = role[2]
-      elsif header.match?(/\b(?:Companion|Retainer)\b/) &&
-            @identity.fetch("matches", []).any? { |item| %w[companion retainer].include?(item["indexed"]) }
-        put("G", "N/A", "not_applicable", "Publisher level-based entry", header)
+      elsif (level_based = level_based_evidence(header))
+        put("G", "N/A", "not_applicable", "Publisher level-based entry", level_based)
       end
       pattern = /\b(#{SIZE}(?: or #{SIZE})?)\s+(?:Swarm of #{SIZE}\s+)?(#{TYPES.join('|')})(?:s)?(?:\s*\(([^()]*)\))?\s*,/i
       match = header.match(pattern)
@@ -210,6 +261,23 @@ module NMC
       else
         put("F", "None", "absence", "No explicit subtype tags", match[0])
       end
+    end
+
+    # Require an accepted publisher category and corroborating profile text.
+    # A variable mentor/caregiver proficiency declaration can establish the
+    # level-based entry even when the converted title loses its category label.
+    def level_based_evidence(header)
+      categories = @identity.fetch("matches", []).map { |item| item["indexed"] }.uniq
+      return unless categories.one? && %w[companion retainer].include?(categories.first)
+
+      category = categories.first
+      return header if header.match?(/\b#{category}\b/i)
+
+      owner = category == "companion" ? "caregiver" : "mentor"
+      proficiency = @text[/\bProficiency Bonus\s+\(PB\)\s+equals the #{owner}'s bonus\b/i]
+      return unless proficiency && @text.match?(/\bHit Points\b.*?number of\s+d\d+\s+Hit Dice equal to their\s+(?:caregiver's\s+)?level/i)
+
+      [header, proficiency, "Accepted #{category} index"]
     end
 
     # Accept six marked ability-score pairs and read defenses only inside
@@ -236,37 +304,106 @@ module NMC
       stats = tail[0...finish.begin(0)]
       defenses = DEFENSES.map do |label|
         raw = stats[/\b#{Regexp.escape(label)}\s+(.+?)(?=\s+\b(?:#{labels})\b|\z)/i, 1]
-        descriptors(raw, label == "Condition Immunities" ? CONDITIONS : DAMAGE)
+        descriptors(raw, label == "Condition Immunities" ? CONDITIONS : DAMAGE, label)
       end
       defense_fields(defenses)
     end
 
-    # Split explicit descriptors into named entries, distributing a shared
-    # trailing qualifier. Complex alternative configurations remain unknown
-    # with the original evidence rather than being flattened into a false list.
-    def descriptors(raw, vocabulary)
+    # Parse explicit base and qualified parenthetical descriptor groups.
+    # Only a recognized qualifier or verified in-block reference is accepted.
+    def descriptors(raw, vocabulary, label)
       return { "raw" => nil, "items" => [], "keys" => [] } unless raw
 
-      tokens = vocabulary.join("|")
+      raw = raw.strip
+      return { "raw" => raw, "items" => nil, "keys" => nil } if raw.empty?
+
+      if label == "Damage Resistances"
+        affinity = affinity_descriptors(raw, vocabulary)
+        return affinity if affinity
+      end
+
       items = []
       keys = []
-      raw = raw.strip
-      raw.split(";").each do |group|
-        group = group.strip.downcase
-        next if group == "none"
+      evidence = [raw]
+      raw.split(";", -1).each do |group|
+        group = group.strip
+        return { "raw" => raw, "items" => nil, "keys" => nil } if group.empty?
+        # A named condition followed by a reference and additional conditions.
+        # Keep the explicit condition and corroborate the reference in-block.
+        link = group.match(/\A(flanked)\s+\(see ([^()]+)\),\s*(.+)\z/i)
+        if link && vocabulary == CONDITIONS
+          rule = referenced_rule(link[2])
+          grant = rule&.match(/\b[^.]*?immunity to the flanked condition[^.]*?\./i)&.[](0)
+          loss = rule&.match(/\bIf [^.]*?lose immunity to the flanked condition\./i)&.[](0)
+          return { "raw" => raw, "items" => nil, "keys" => nil } unless grant && loss
 
-        match = group.match(/\A((?:#{tokens})(?:(?:,\s*(?:and\s+)?|\s+and\s+)(?:#{tokens}))*)(\s+.*)?\z/)
-        return { "raw" => raw, "items" => nil, "keys" => nil } unless match
+          remaining = descriptor_clause(link[3], vocabulary)
+          return { "raw" => raw, "items" => nil, "keys" => nil } unless remaining
 
-        qualifier = match[2].to_s
-        unless qualifier.empty? || qualifier.match?(/\A\s+(?:from|damage from|during|while|in|that|except)\b[^()]*\z/)
-          return { "raw" => raw, "items" => nil, "keys" => nil }
+          items << "flanked (see #{link[2]})"
+          keys << "flanked"
+          evidence.concat([grant, loss])
+          items.concat(remaining.fetch("items"))
+          keys.concat(remaining.fetch("keys"))
+          next
         end
-        names = match[1].split(/,\s*(?:and\s+)?|\s+and\s+/)
-        items.concat(names.map { |name| name + qualifier })
-        keys.concat(names)
+
+        outer = group.match(/\A([^()]*)\(([^()]+)\)\z/)
+        clauses = if outer
+                    base = descriptor_clause(outer[1].strip, vocabulary)
+                    qualified = descriptor_clause(outer[2].strip, vocabulary)
+                    return { "raw" => raw, "items" => nil, "keys" => nil } unless base && qualified && qualified["qualified"]
+
+                    [base, qualified]
+                  else
+                    [descriptor_clause(group, vocabulary)]
+                  end
+        return { "raw" => raw, "items" => nil, "keys" => nil } if clauses.any?(&:nil?)
+
+        clauses.each do |clause|
+          items.concat(clause.fetch("items"))
+          keys.concat(clause.fetch("keys"))
+        end
       end
-      { "raw" => raw, "items" => items.uniq, "keys" => keys.uniq }
+      { "raw" => evidence.one? ? raw : evidence, "items" => items.uniq, "keys" => keys.uniq }
+    end
+
+    # Expand one explicit list and distribute a trailing qualifier to each
+    # enumerated name. A bare None or empty base contributes no descriptors.
+    def descriptor_clause(group, vocabulary)
+      group = group.strip.downcase
+      return { "items" => [], "keys" => [], "qualified" => false } if group.empty? || group == "none"
+
+      tokens = vocabulary.join("|")
+      match = group.match(/\A((?:#{tokens})(?:(?:,\s*(?:and\s+)?|\s+and\s+)(?:#{tokens}))*)(\s+.*)?\z/)
+      return unless match
+
+      qualifier = match[2].to_s
+      return unless qualifier.empty? || qualifier.match?(/\A\s+(?:from|damage from|during|while|in|that|except)\b[^()]*\z/)
+
+      names = match[1].split(/,\s*(?:and\s+)?|\s+and\s+/)
+      { "items" => names.map { |name| name + qualifier }, "keys" => names,
+        "qualified" => !qualifier.empty? }
+    end
+
+    # For an explicitly chosen single affinity, represent every enumerated
+    # published descriptor with the mutual-exclusion qualifier. The count
+    # describes catalog descriptors, not simultaneous active resistances.
+    def affinity_descriptors(raw, vocabulary)
+      return unless vocabulary == DAMAGE
+
+      name = raw[/\Adetermined by .+?\b([A-Z][A-Za-z]+) trait\z/, 1]
+      return unless name
+
+      rule = referenced_rule(name)
+      choice = rule&.match(/\A[^.]*?affinity for one of the fol(?:-\s*)?lowing damage types:\s*([^.]+)\.\s*The chosen type determines [^.]*?damage resistance[^.]*?\./i)
+      return unless choice
+
+      names = choice[1].downcase.split(/,\s*(?:or\s+)?|\s+or\s+/)
+      return unless names.any? && names.all? { |type| vocabulary.include?(type) }
+
+      { "raw" => [raw, choice[0]], "items" => names.uniq.map { |type| "#{type} (chosen affinity only)" },
+        "keys" => names.uniq }
     end
 
     # Derive counts only from complete corresponding descriptors. Distinguish
