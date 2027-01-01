@@ -2,6 +2,7 @@
 
 require "shellwords"
 require_relative "accepted_profiles"
+require_relative "field_preview"
 
 module NMC
   # One locked writer stages independent proposals. The immutable catalog
@@ -63,13 +64,17 @@ module NMC
 
     # Verify accepted input for Stage 2 without discovery, ID allocation,
     # candidate creation or workbook changes. Return an input-only dry run.
-    def enrichment_preflight(book)
+    def enrichment_preflight(book, fields: false)
       accepted = @catalog.books.fetch(book) { raise Error, "Stage 1 is not accepted for #{book}" }
       source = Source.new(@config, book, accepted_ranges: true)
       profiles = AcceptedProfiles.new(source, accepted, @catalog.workbook.rows)
-      result("DRY RUN", "stage" => 2, "book" => book, "base" => @catalog.version,
-             "verified_profiles" => profiles.entries.size, "source" => source.binding,
-             "next" => "Stage 2 extraction is not implemented yet")
+      details = { "stage" => 2, "book" => book, "base" => @catalog.version,
+                  "verified_profiles" => profiles.entries.size, "source" => source.binding,
+                  "next" => "Stage 2 acceptance is not available yet" }
+      if fields
+        details["field_preview"] = FieldPreview.for_book(profiles.entries, source.binding.fetch("library"))
+      end
+      result("DRY RUN", details)
     end
 
     # Show the immutable current review or validate and append a new revision.
