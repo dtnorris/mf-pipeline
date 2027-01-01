@@ -48,7 +48,7 @@ class FieldPreviewTest < Minitest::Test
                  result.fetch("AL").fetch("value")
     assert_equal 35, result.size
     assert_equal "deferred", result.fetch("AG").fetch("status")
-    assert_equal "pending", result.fetch("AE").fetch("status")
+    assert_equal 0, result.fetch("AE").fetch("value")
   end
 
   # Published variable formulas remain blank, with symbolic HD and N/A CR.

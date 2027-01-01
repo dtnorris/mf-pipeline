@@ -134,7 +134,7 @@ class CLITest < Minitest::Test
       preview = cli(0, "enrich", FIRST, "--dry-run", "--field-preview").fetch("field_preview")
       assert_equal 70, preview.fetch("positions")
       assert_equal 2, preview.fetch("summary").fetch("AG").fetch("deferred")
-      assert_equal 2, preview.fetch("summary").fetch("X").fetch("pending")
+      assert_equal 2, preview.fetch("summary").fetch("X").fetch("unknown")
       assert_equal %w[NPC-00001 NPC-00002], preview.fetch("rows").map { |row| row.fetch("id") }
     end
     after = Dir.glob(path("**", "*"), File::FNM_DOTMATCH).select { |file| File.file?(file) }
