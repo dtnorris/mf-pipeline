@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "shellwords"
+require_relative "accepted_profiles"
 
 module NMC
   # One locked writer stages independent proposals. The immutable catalog
@@ -58,6 +59,17 @@ module NMC
       end
       proposal = Proposal.new(source, @catalog.workbook.rows, previous)
       publish(run, proposal)
+    end
+
+    # Verify accepted input for Stage 2 without discovery, ID allocation,
+    # candidate creation or workbook changes. Return an input-only dry run.
+    def enrichment_preflight(book)
+      accepted = @catalog.books.fetch(book) { raise Error, "Stage 1 is not accepted for #{book}" }
+      source = Source.new(@config, book, accepted_ranges: true)
+      profiles = AcceptedProfiles.new(source, accepted, @catalog.workbook.rows)
+      result("DRY RUN", "stage" => 2, "book" => book, "base" => @catalog.version,
+             "verified_profiles" => profiles.entries.size, "source" => source.binding,
+             "next" => "Stage 2 extraction is not implemented yet")
     end
 
     # Show the immutable current review or validate and append a new revision.

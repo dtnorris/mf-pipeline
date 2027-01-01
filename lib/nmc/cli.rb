@@ -11,12 +11,12 @@ require_relative "catalog"
 require_relative "workflow"
 
 module NMC
-  # Noninteractive Stage 1 command dispatch and process exit status.
+  # Noninteractive command dispatch and process exit status.
   module CLI
     module_function
 
     USAGE = "bin/nmc status | identify BOOK [--resume] [--dry-run] | " \
-            "review R-0001 [--apply-decisions] | accept C-0001 [--json] [--verbose]"
+            "review R-0001 [--apply-decisions] | accept C-0001 | enrich BOOK --dry-run [--json] [--verbose]"
     CODES = { "OK" => 0, "ACCEPTED" => 0, "NO CHANGES" => 0, "DRY RUN" => 0,
               "REVIEW REQUIRED" => 2, "INCOMPLETE" => 3, "BLOCKED" => 4, "STALE" => 4, "FAILED" => 1 }.freeze
 
@@ -62,6 +62,9 @@ module NMC
       in ["accept", /\AC-\d{4,}\z/ => id]
         reader
         workflow.accept(id)
+      in ["enrich", String => book, "--dry-run"]
+        reader
+        workflow.enrichment_preflight(book)
       in ["identify", String => book, *flags] if (flags - %w[--resume --dry-run]).empty? && flags.uniq == flags
         reader
         workflow.identify(book, resume: flags.include?("--resume"), dry: flags.include?("--dry-run"))
