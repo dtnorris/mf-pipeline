@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "field_preview"
+
 module NMC
   # Produce a private review showing source locators and the exact row delta.
   module Report
@@ -8,6 +10,8 @@ module NMC
     # Render all extracted profiles, index dispositions, exceptions and edits
     # for a specific run revision. Missing evidence keys raise KeyError.
     def render(run, proposal, delta, prior)
+      return enrichment(run, proposal.evidence, prior) if run["operation"] == "enrichment"
+
       evidence = proposal.evidence
       phase = run["operation"] == "source_revision" ? "Stage 1 source revision" : "Stage 1"
       lines = ["# #{run['candidate']} · #{run['book']} · #{phase}",
@@ -55,6 +59,29 @@ module NMC
       lines.concat(["", "## Editorial history", ""])
       evidence["decisions"].flatten.each { |item| lines << "- #{JSON.generate(item)}" }
       lines.map(&:rstrip).join("\n") + "\n"
+    end
+    # Render one row of typed candidate values per accepted identity and
+    # grouped outcomes. The companion JSON retains all source/null evidence.
+    def enrichment(run, evidence, prior)
+      preview = evidence.fetch("field_preview")
+      columns = FieldPreview::COLUMNS
+      previous = Array(prior&.dig("field_preview", "rows")).to_h { |row| [row.fetch("id"), row.fetch("fields")] }
+      lines = ["# #{run['candidate']} · #{run['book']} · Stage 2 enrichment", "",
+               "Run #{run['run']} against #{run['base'].fetch('version')}",
+               "Accepted identity evidence SHA-256: #{evidence.fetch('identity_sha256')}",
+               "Source SHA-256: #{run.fetch('source').fetch('markdown')}",
+               "Positions: #{preview.fetch('positions')}; AG intentionally deferred.",
+               "No identity or out-of-scope cells change.", "",
+               "## Field coverage", "", JSON.generate(preview.fetch("summary")),
+               "", "## Candidate values", "", "Null denotes a qualified blank, not zero.",
+               "Full status, reason and source evidence: evidence.json.", ""]
+      preview.fetch("rows").each do |row|
+        values = row.fetch("fields").transform_values { |field| field.fetch("value") }
+        old = previous[row.fetch("id")]
+        changed = columns.select { |column| !old || old.fetch(column) != row.fetch("fields").fetch(column) }
+        lines << "- #{row['id']} · #{row['name']} · revised outcomes: #{changed.join(', ')} · #{JSON.generate(values.slice(*columns))}"
+      end
+      lines.join("\n") + "\n"
     end
   end
 end

@@ -146,6 +146,112 @@ class CLITest < Minitest::Test
     assert_equal 2, accepted.size
   end
 
+  # Complete synthetic profile with a numeric CR, independent fly and swim
+  # speeds and terminal action text. No proprietary rules are included.
+  def enrichment_block(speed = "20 ft., fly 30 ft. (hover), swim 50 ft.")
+    <<~TEXT
+      Profile A CR 1/4 Soldier
+      Small Beast, Neutral
+      Armor Class 13
+      Hit Points 15 (3d6 + 3)
+      Speed #{speed}
+      STR DEX CON INT WIS CHA
+      12 (+1) 10 (+0) 14 (+2) 8 (-1) 11 (+0) 9 (-1)
+      Senses passive Perception 10
+      Proficiency Bonus +2
+      ACTIONS
+      Trial. An example.
+    TEXT
+  end
+
+  # Stage and accept an exact source with the required library metadata.
+  def accept_enrichment_identity(text)
+    add(FIRST, "a", page(7, "003", text), ["A"])
+    @library.find { |entry| entry["Name"] == FIRST }["5e Kind"] = "5.0"
+    write("library.yml", @library)
+    cli(0, "accept", cli(2, "identify", FIRST).fetch("candidate")).fetch("candidate")
+  end
+
+  # Exercise the continuous operator journey including an unrelated book,
+  # replay after interruption and immutable evidence on later advances.
+  def test_stage_two_acceptance_journey
+    base = accept_enrichment_identity(enrichment_block)
+    mapping = File.binread(path("catalog", base, "identities.json"))
+    preview = cli(0, "enrich", FIRST, "--dry-run", "--field-preview").fetch("field_preview")
+    assert_empty preview.fetch("unknown_groups")
+    other = cli(2, "identify", SECOND).fetch("candidate")
+    stale = cli(2, "enrich", FIRST).fetch("candidate")
+    cli(0, "accept", other)
+    cli(4, "accept", stale)
+    run = NMC::Extractor.stub(:new, ->(*) { raise "Discovery called during enrichment" }) do
+      cli(2, "enrich", FIRST)
+    end
+    candidate = run.fetch("candidate")
+    assert_equal 2, run.fetch("stage")
+    assert_equal 35, run.fetch("positions")
+    cli(2, "review", run.fetch("run"))
+    cli(4, "review", run.fetch("run"), "--apply-decisions")
+    evidence_path = path("work", run.fetch("evidence"))
+    evidence = File.binread(evidence_path)
+    assert_equal preview, JSON.parse(evidence).fetch("field_preview")
+    workbook_path = path("work", run.fetch("workbook"))
+    saved = File.binread(workbook_path)
+    [evidence_path, workbook_path].each do |target|
+      before = File.binread(target)
+      File.binwrite(target, before + " ")
+      cli(4, "accept", candidate)
+      File.binwrite(target, before)
+    end
+    source = path("sources/a.md")
+    original = File.binread(source)
+    File.binwrite(source, original + "Changed")
+    cli(4, "accept", candidate)
+    File.binwrite(source, original)
+
+    # Interrupt only the final pointer replacement, not candidate publication.
+    save = NMC::Files.method(:save)
+    stop = lambda do |target, value|
+      raise Errno::ENOSPC if File.basename(target) == "CURRENT"
+      save.call(target, value)
+    end
+    NMC::Files.stub(:save, stop) { cli(1, "accept", candidate) }
+    assert_equal other, cli(0, "status").dig("accepted", "version")
+    cli(0, "accept", candidate)
+    assert_equal candidate, cli(0, "status").dig("accepted", "version")
+    assert_equal "NO CHANGES", cli(0, "enrich", FIRST).fetch("state")
+    assert_equal saved, File.binread(path("catalog", candidate, "catalog.xlsx"))
+    assert_equal mapping, File.binread(path("catalog", base, "identities.json"))
+    assert_equal File.binread(path("catalog", other, "identities.json")),
+                 File.binread(path("catalog", candidate, "identities.json"))
+    field_path = path("catalog", candidate, "field-evidence.json")
+    receipt = JSON.parse(File.binread(path("catalog", candidate, "acceptance.json")))
+    assert_equal 2, receipt.fetch("stage")
+    assert_equal Digest::SHA256.file(field_path).hexdigest, receipt.fetch("field-evidence.json")
+    assert_equal JSON.parse(evidence), JSON.parse(File.binread(field_path)).fetch(FIRST)
+
+    # A later legacy Stage 1 addition preserves accepted Stage 2 evidence.
+    add(SECOND, "b", page(2, "1", block("Profile A") + block("Profile B")), %w[A B])
+    later = cli(0, "accept", cli(2, "identify", SECOND).fetch("candidate")).fetch("candidate")
+    assert_equal File.binread(field_path), File.binread(path("catalog", later, "field-evidence.json"))
+    assert_equal "NO CHANGES", cli(0, "enrich", FIRST).fetch("state")
+    add(FIRST, "a", page(7, "003", enrichment_block("40 ft.")), ["A"])
+    cli(4, "identify", FIRST)
+    cli(4, "revise-source", FIRST, "unused.json")
+    assert_equal later, cli(0, "status").dig("accepted", "version")
+    File.open(path("catalog", later, "field-evidence.json"), "a") { |file| file.write(" ") }
+    cli(4, "status")
+  end
+
+  # An incomplete walking/flying declaration is unresolved, never a
+  # qualified blank or a staged workbook that can be accepted.
+  def test_stage_two_blocks_incomplete_movement
+    base = accept_enrichment_identity(enrichment_block("20 ft., fly"))
+    outcome = cli(4, "enrich", FIRST)
+    assert_includes outcome.fetch("unknown_groups").map { |group| group.fetch("column") }, "I"
+    assert_equal base, cli(0, "status").dig("accepted", "version")
+    refute outcome.key?("candidate")
+  end
+
   # Reorder two complete synthetic profiles on one page using reviewed
   # byte offsets. Preserve both accepted identities and the other book.
   def test_reviewed_source_revision
@@ -213,15 +319,12 @@ class CLITest < Minitest::Test
   # Exercise approved timing only for otherwise-unclassified features.
   # Invalid, stale, conflicting and unmatched decisions must block the CLI.
   def test_reviewed_action_timing_preview
-    text = block("Profile A").sub("ACTIONS\nTest. Text.\n", <<~TEXT)
-      Senses passive Perception 10
-      Proficiency Bonus +2
+    text = enrichment_block.sub("ACTIONS\nTrial. An example.\n", <<~TEXT)
       FEATURES
       3rd Level: Strike (3/Day). The sentinel attacks.
       5th Level: Ready (1/Day). As an action, the sentinel prepares.
     TEXT
-    add(FIRST, "a", page(7, "003", text), ["A"])
-    base = cli(0, "accept", cli(2, "identify", FIRST).fetch("candidate")).fetch("candidate")
+    base = accept_enrichment_identity(text)
     accepted = JSON.parse(File.binread(path("catalog", base, "identities.json"))).fetch(FIRST)
     library = accepted.fetch("source").fetch("library")
     entry = accepted.fetch("body").first
@@ -261,6 +364,13 @@ class CLITest < Minitest::Test
     assert_equal result, cli(0, *preview_args).fetch("field_preview")
     assert_equal original, cli(0, *args).fetch("field_preview")
     assert_equal base, cli(0, "status").dig("accepted", "version")
+    run = cli(2, "enrich", FIRST, "--action-review", review_path)
+    File.delete(review_path)
+    candidate = run.fetch("candidate")
+    cli(0, "accept", candidate)
+    stored = JSON.parse(File.binread(path("catalog", candidate, "field-evidence.json"))).fetch(FIRST)
+    assert_equal result, stored.fetch("field_preview")
+    assert_equal "NO CHANGES", cli(0, "enrich", FIRST).fetch("state")
   end
 
   # Prove uninterrupted correction, immutable revisions, repeat and reprint.

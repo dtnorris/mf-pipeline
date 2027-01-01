@@ -16,7 +16,7 @@ module NMC
     module_function
 
     USAGE = "bin/nmc status | identify BOOK [--resume] [--dry-run] | " \
-            "review R-0001 [--apply-decisions] | accept C-0001 | revise-source BOOK REVIEW_JSON | enrich BOOK --dry-run [--field-preview [--action-review REVIEW_JSON]] [--json] [--verbose]"
+            "review R-0001 [--apply-decisions] | accept C-0001 | revise-source BOOK REVIEW_JSON | enrich BOOK [--action-review REVIEW_JSON] | enrich BOOK --dry-run [--field-preview [--action-review REVIEW_JSON]] [--json] [--verbose]"
     CODES = { "OK" => 0, "ACCEPTED" => 0, "NO CHANGES" => 0, "DRY RUN" => 0,
               "REVIEW REQUIRED" => 2, "INCOMPLETE" => 3, "BLOCKED" => 4, "STALE" => 4, "FAILED" => 1 }.freeze
 
@@ -28,7 +28,7 @@ module NMC
       return show({ "state" => "OK", "usage" => USAGE }, json) if args == ["--help"]
 
       config = Config.new(ENV.fetch("NMC_CONFIG") { raise Error, "Set NMC_CONFIG to a private YAML file" })
-      write = %w[accept revise-source].include?(args.first) || (args.first == "identify" && !args.include?("--dry-run")) ||
+      write = %w[accept revise-source].include?(args.first) || (%w[identify enrich].include?(args.first) && !args.include?("--dry-run")) ||
               args.include?("--apply-decisions")
       outcome = if write
                   File.umask(0o077)
@@ -65,6 +65,12 @@ module NMC
       in ["revise-source", String => book, String => review]
         reader
         workflow.revise_source(book, review)
+      in ["enrich", String => book]
+        reader
+        workflow.enrich(book)
+      in ["enrich", String => book, "--action-review", String => review]
+        reader
+        workflow.enrich(book, action_review: File.read(review, encoding: "UTF-8"))
       in ["enrich", String => book, "--dry-run"]
         reader
         workflow.enrichment_preflight(book)

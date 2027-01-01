@@ -104,4 +104,49 @@ class WorkbookTest < Minitest::Test
     assert_equal records, NMC::Workbook.new(target).rows
     assert_raises(NMC::Error) { base.verify(target, records) }
   end
+
+  # Write actual numeric and Boolean cells, text sentinels and qualified
+  # blanks. Reject wrong types and edits outside the selected positions.
+  def test_typed_enrichment_values
+    NMC::Workbook.new(@source).write(@candidate, [FIRST, SECOND])
+    base = NMC::Workbook.new(@candidate)
+    values = NMC::FieldPreview::COLUMNS.to_h { |column| [column, 0] }
+    %w[E F H K Y AA AL AM].each { |column| values[column] = "None" }
+    values.merge!("G" => 0.125, "I" => nil, "J" => nil, "L" => nil, "AG" => nil,
+                  "K" => "N/A", "X" => false, "AY" => true)
+    target = File.join(@root, "enriched.xlsx")
+    fields = { FIRST.first => values }
+    ["0.125", true, -1, Float::INFINITY].each do |bad|
+      assert_raises(NMC::Error) { base.write(target, base.rows, fields: { FIRST.first => values.merge("G" => bad) }) }
+    end
+    assert_raises(NMC::Error) { base.write(target, base.rows, fields: { FIRST.first => values.merge("O" => "Role") }) }
+    assert_raises(NMC::Error) { base.write(target, base.rows, fields: { FIRST.first => values.merge("AG" => 0) }) }
+    base.write(target, base.rows, fields: fields)
+    sheet = worksheet(target)
+    assert_equal "0.125", sheet.at_xpath("//c[@r='G2']/v").text
+    assert_equal "n", sheet.at_xpath("//c[@r='G2']")["t"]
+    assert_equal "b", sheet.at_xpath("//c[@r='X2']")["t"]
+    assert_equal "0", sheet.at_xpath("//c[@r='X2']/v").text
+    assert_equal "1", sheet.at_xpath("//c[@r='AY2']/v").text
+    assert_equal "N/A", sheet.at_xpath("//c[@r='K2']/is/t").text
+    assert_nil sheet.at_xpath("//c[@r='AG2']/*")
+    assert_nil sheet.at_xpath("//c[@r='J2']/*")
+    assert_nil sheet.at_xpath("//c[@r='O2']/*")
+    assert_nil sheet.at_xpath("//c[@r='G3']/*")
+    assert base.verify(target, base.rows, fields: fields)
+    # Modify a non-Stage-2 cell without changing any identity or typed field.
+    original = File.binread(target)
+    Zip::File.open(target) do |zip|
+      edited = zip.read(SHEET).sub(%r{(<row r="2">.*?)</row>}m, '\1<c r="O2" t="inlineStr"><is><t>Role</t></is></c></row>')
+      zip.get_output_stream(SHEET) { |stream| stream.write(edited) }
+    end
+    assert_raises(NMC::Error) { base.verify(target, base.rows, fields: fields) }
+    File.binwrite(target, original)
+    Zip::File.open(target) do |zip|
+      edited = zip.read(SHEET).sub("<v>0.125</v>", "<v>1</v>")
+      zip.get_output_stream(SHEET) { |stream| stream.write(edited) }
+    end
+    assert_raises(NMC::Error) { base.verify(target, base.rows, fields: fields) }
+  end
+
 end
