@@ -4,6 +4,7 @@ require "nokogiri"
 require "tempfile"
 require "zip"
 require_relative "error"
+require_relative "field_preview"
 
 module NMC
   # Read an NMC v0.2.1 package and append identities to a separate copy.
@@ -46,8 +47,8 @@ module NMC
 
     # Create a new file containing the original rows followed by additions.
     # Return the path. Refuse invalid writes or overwrites with NMC::Error.
-    def write(path, proposed)
-      expected = successor(proposed)
+    def write(path, proposed, fields: {})
+      expected = successor(proposed, fields)
       Tempfile.create("nmc", File.dirname(path)) do |file|
         file.close
         Zip::OutputStream.open(file.path) do |zip|
@@ -56,7 +57,7 @@ module NMC
             zip.write(bytes)
           end
         end
-        verify(file.path, proposed)
+        verify(file.path, proposed, fields: fields)
         File.link(file.path, path)
       end
       path
@@ -66,12 +67,31 @@ module NMC
 
     # Reopen path and compare all package parts to the authorized append.
     # Return true or raise NMC::Error for any unauthorized value or layout.
-    def verify(path, proposed)
+    def verify(path, proposed, fields: {})
       saved = Workbook.new(path)
-      unless saved.rows == proposed && saved.parts == successor(proposed)
+      unless saved.rows == proposed && saved.parts == successor(proposed, fields)
         raise Error, "Workbook differs from proposal"
       end
 
+      saved.verify_fields(fields) unless fields.empty?
+      true
+    end
+
+    # Reopen each authorized position and compare the actual cell type and
+    # literal value, including truly blank formula/deferred positions.
+    def verify_fields(fields)
+      validate_fields(fields)
+      document = xml(SHEET)
+      document.xpath("/xmlns:worksheet/xmlns:sheetData/xmlns:row").each do |row|
+        id = @row_ids[row["r"].to_i]
+        next unless fields.key?(id)
+
+        cells = populated_cells(row, row["r"].to_i)
+        fields.fetch(id).each do |column, value|
+          cell = cells[column]
+          raise Error, "Incorrect typed value at #{id} #{column}" unless matches_value?(cell, value)
+        end
+      end
       true
     end
 
@@ -135,6 +155,7 @@ module NMC
       raise Error, "No worksheet data" unless data
 
       @rows = []
+      @row_ids = {}
       @last = 1
       previous = 0
       data.xpath("./xmlns:row").each do |row|
@@ -150,6 +171,7 @@ module NMC
           raise Error, "M, T and Z must stay empty" if cells.keys.intersect?(%w[M T Z])
 
           @rows << %w[A B C D].map { |column| literal(cells.fetch(column)).freeze }.freeze
+          @row_ids[number] = @rows.last.first
           @last = number
         end
       end
@@ -190,10 +212,14 @@ module NMC
 
     # Return the expected package bytes for an append-only proposal.
     # Existing row order and content must match the bound baseline.
-    def successor(proposed)
+    def successor(proposed, fields)
       raise Error, "Existing identities changed" unless proposed.take(rows.size) == rows
 
       validate(proposed)
+      unless fields.empty?
+        raise Error, "Cannot combine identity and enrichment changes" unless proposed == rows
+        return enriched_parts(fields)
+      end
       return @parts if proposed == rows
 
       document = xml(SHEET)
@@ -204,6 +230,91 @@ module NMC
         populate(row, identity)
       end
       @parts.merge(SHEET => document.to_xml(save_with: Nokogiri::XML::Node::SaveOptions::AS_XML).b)
+    end
+
+    # Validate the complete Stage 2 allowlist and workbook primitives before
+    # editing any XML. N/A is a text sentinel, never a number or Boolean.
+    def validate_fields(fields)
+      unless (fields.keys - rows.map(&:first)).empty?
+        raise Error, "Unknown NPC in field values"
+      end
+      fields.each_value do |values|
+        raise Error, "Incorrect Stage 2 columns" unless values.keys.sort == FieldPreview::COLUMNS.sort
+        values.each do |column, value|
+          valid = if column == "AG"
+                    value.nil?
+                  elsif value.nil?
+                    %w[I J L AT AU AV AW AX].include?(column)
+                  elsif value == "N/A"
+                    true
+                  elsif %w[X AY].include?(column)
+                    value == true || value == false
+                  elsif column == "G"
+                    (value.is_a?(Integer) || value.is_a?(Float)) && value.finite? && value >= 0
+                  elsif %w[E F H K Y AA AL AM].include?(column)
+                    value.is_a?(String) && !value.strip.empty?
+                  else
+                    value.is_a?(Integer) && value >= 0
+                  end
+          raise Error, "Invalid Stage 2 value at #{column}" unless valid
+        end
+      end
+    end
+
+    # Compare serialized primitive types without evaluating formula caches.
+    def matches_value?(cell, value)
+      return cell.nil? if value.nil?
+      return false unless cell && !cell.at_xpath("./xmlns:f")
+      return cell["t"] == "b" && cell.at_xpath("./xmlns:v")&.text == (value ? "1" : "0") if value == true || value == false
+      return literal(cell) == value if value.is_a?(String)
+
+      [nil, "n"].include?(cell["t"]) && cell.at_xpath("./xmlns:v")&.text == value.to_s
+    end
+
+    # Apply only the selected IDs' Stage 2 fields to a fresh worksheet.
+    # Preserve other package parts, cell styles, identity rows and columns.
+    def enriched_parts(fields)
+      validate_fields(fields)
+      document = xml(SHEET)
+      document.xpath("/xmlns:worksheet/xmlns:sheetData/xmlns:row").each do |row|
+        id = @row_ids[row["r"].to_i]
+        next unless fields.key?(id)
+
+        fields.fetch(id).each { |column, value| set_field(row, column, value) }
+      end
+      @parts.merge(SHEET => document.to_xml(save_with: Nokogiri::XML::Node::SaveOptions::AS_XML).b)
+    end
+
+    # Replace a single allowed cell's value, keeping its style. Blank
+    # outcomes have no payload. Insert new cells in worksheet column order.
+    def set_field(row, column, value)
+      ref = "#{column}#{row['r']}"
+      cell = row.at_xpath("./xmlns:c[@r='#{ref}']")
+      return if cell.nil? && value.nil?
+
+      unless cell
+        cell = row.document.create_element("c", r: ref)
+        later = row.xpath("./xmlns:c").find do |item|
+          COLUMNS.index(item["r"][/[A-Z]+/]).to_i > COLUMNS.index(column)
+        end
+        later ? later.add_previous_sibling(cell) : row.add_child(cell)
+      end
+      cell.children.remove
+      cell.remove_attribute("t")
+      case value
+      when nil
+        nil
+      when String
+        cell["t"] = "inlineStr"
+        cell.add_child("<is><t/></is>")
+        cell.at_xpath("./xmlns:is/xmlns:t").content = value
+      when true, false
+        cell["t"] = "b"
+        cell.add_child("<v>#{value ? 1 : 0}</v>")
+      else
+        cell["t"] = "n"
+        cell.add_child("<v>#{value}</v>")
+      end
     end
 
     # Insert A–D into a blank row as text, keeping existing cell styles.

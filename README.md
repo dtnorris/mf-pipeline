@@ -3,13 +3,13 @@
 Build a reviewable NPC Master Catalog (NMC) from one publication at a time.
 Stage 1 writes four text cells per new entry on Sheet1. They hold the
 persistent NPC-ID, published name, starting printed page and exact Book
-Library name. All other fields remain blank on new rows. No inference,
-accepted enrichment, assessment, Git operations or network services run here.
+Library name. All other fields remain blank on new rows. Stage 2 enriches
+accepted rows deterministically. No inference, assessment, Git operations
+or network services run here.
 
 The [design repository][design] defines the schema and acceptance rules.
 Stage 1 targets the v0.2.1 blank template, NMCMCD v1.0.1 and the v1.0
-operator interface. Stage 2 input preflight and field preview target
-NMCMCD v1.1.0 and the v1.1 workflow; they do not accept enrichment.
+operator interface. Stage 2 targets NMCMCD v1.1.0 and the v1.1 workflow.
 
 ## Install and test
 
@@ -304,7 +304,7 @@ Stage 1 accepts additions and updated evidence. An existing identity with
 a changed name, page or ambiguous locator needs manual reconciliation.
 This version supports one Markdown file per edition. It has no general
 PDF table parser, segmented-book workflow, workbook migration or support
-for subsequent-stage writes. Owner review remains essential even for a clean
+for Stage 3 writes. Owner review remains essential even for a clean
 proposal.
 
 ## Stage 2 input preflight
@@ -328,9 +328,8 @@ After accepted input preflight succeeds, use
 to inspect proposed core, metadata, defense, ability and movement outcomes
 under NMCMCD v1.1.0. This preview supports the Flee-style layout and reports
 all 35 Stage 2 positions with per-field status, evidence, and grouped unknown
-reasons. AG is deferred. Spellcasting and action-economy counts (X, AB–AF,
-AH) are explicitly pending, not zero or qualified nulls. Some source variants
-remain unknown. No workbook, generation, run, or accepted evidence is written;
+reasons, including spellcasting and action-economy counts. AG is deferred.
+Some source variants remain unknown. No workbook, generation, run, or accepted evidence is written;
 the preview is not a candidate for acceptance. Redirect the JSON only to a
 private qualification workspace.
 
@@ -363,3 +362,36 @@ feature timing may be reviewed. Duplicate, stale, conflicting or unused
 records block the preview. Exact review bytes and digest are retained in
 preview evidence alongside the reviewed option. Without this input the
 existing deterministic preview is unchanged.
+
+
+### Stage 2 generation and acceptance
+
+Run the following against a private qualification catalog first:
+
+```sh
+bin/nmc enrich "Volume A" # optionally --action-review /private/timing.json
+bin/nmc review R-0002
+bin/nmc accept C-0002
+bin/nmc status
+bin/nmc enrich "Volume A"
+```
+
+Use the actual run and candidate IDs, never the illustrative numbers.
+Enrichment uses only the accepted source ranges and may not allocate NPC IDs.
+Unknown active outcomes block staging and report grouped reasons and IDs.
+The candidate workbook writes the 34 active fields with native XLSX types;
+AG stays blank. Formula-dependent numeric fields stay truly blank; N/A is
+a text sentinel. Stage 1 identity, other books, and all out-of-scope cells
+are preserved. Review the candidate workbook, values in review.md, and
+complete private evidence.json before accepting.
+
+Acceptance replays the evidence, verifies candidate hashes and exact permitted
+workbook changes, and adopts the identity mapping unchanged. The immutable
+generation includes field-evidence.json (book-keyed, versioned evidence),
+digest-bound by acceptance.json. Later catalog advances preserve and verify
+that evidence; legacy Stage 1 generations remain readable. The reviewed
+timing input is preserved verbatim and reused for unchanged enrichment,
+which returns NO CHANGES without allocating a run. Source changes to an
+already enriched book block Stage 1 changes rather than silently attaching
+old enrichment to new boundaries. A separately reviewed correction workflow
+is required before such a book can be revised. Stage 3 is not implemented.

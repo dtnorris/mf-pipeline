@@ -4,6 +4,7 @@ require "shellwords"
 require_relative "accepted_profiles"
 require_relative "field_preview"
 require_relative "source_revision"
+require_relative "enrichment"
 
 module NMC
   # One locked writer stages independent proposals. The immutable catalog
@@ -24,7 +25,7 @@ module NMC
         details["next"] = "bin/nmc review #{run['run']}" if details["state"] == "BLOCKED" || details["state"] == "REVIEW REQUIRED"
         details
       end
-      result("OK", "pending" => pending)
+      result("OK", "stage" => @catalog.enrichments.empty? ? 1 : 2, "pending" => pending)
     end
 
     # Resolve the title and freeze inputs before extraction. Resume only one
@@ -49,6 +50,7 @@ module NMC
       if previous && previous["source"].except(*ignored) == source.binding.except(*ignored)
         return result("NO CHANGES", "book" => book, "next" => "bin/nmc status")
       end
+      guard_identity_change(book) unless dry
       if dry
         return result("DRY RUN", "book" => book, "pages" => source.pages.size,
                       "indexes" => source.binding["library"]["indexes"], "source" => source.binding)
@@ -66,6 +68,7 @@ module NMC
     # Stage one explicit reviewed source revision without changing the
     # accepted generation. Revalidate its proof when accepting the candidate.
     def revise_source(book, review_path)
+      guard_identity_change(book)
       source = Source.new(@config, book, accepted_ranges: true)
       proposal = SourceRevision.new(@catalog, source, File.read(review_path, encoding: "UTF-8"))
       run = { "operation" => "source_revision", "book" => book, "base" => @catalog.base,
@@ -84,11 +87,36 @@ module NMC
       profiles = AcceptedProfiles.new(source, accepted, @catalog.workbook.rows)
       details = { "stage" => 2, "book" => book, "base" => @catalog.version,
                   "verified_profiles" => profiles.entries.size, "source" => source.binding,
-                  "next" => "Stage 2 acceptance is not available yet" }
+                  "next" => "Run bin/nmc enrich #{Shellwords.escape(book)} after qualifying the preview" }
       if fields
         details["field_preview"] = FieldPreview.for_book(profiles.entries, source.binding.fetch("library"), action_review: action_review)
       end
       result("DRY RUN", details)
+    end
+
+    # Stage a fully qualified enrichment without allocating identities.
+    # Return blocked grouped outcomes before allocating any candidate if the
+    # source cannot establish every active field, or NO CHANGES on replay.
+    def enrich(book, action_review: nil)
+      prior = @catalog.enrichments[book]
+      action_review ||= prior&.dig("field_preview", "action_timing_review", "review")
+      source = Source.new(@config, book, accepted_ranges: true)
+      proposal = Enrichment.new(@catalog, source, action_review: action_review)
+      preview = proposal.evidence.fetch("field_preview")
+      details = { "stage" => 2, "book" => book, "base" => @catalog.version,
+                  "positions" => preview.fetch("positions"), "summary" => preview.fetch("summary") }
+      if proposal.issues.any?
+        return result("BLOCKED", details.merge("unknown_groups" => proposal.issues,
+                                               "next" => "Resolve active field evidence and rerun enrich"))
+      end
+      Enrichment.values(proposal.evidence, @catalog.books.fetch(book), proposal.rows, book)
+      return result("NO CHANGES", details) if prior == proposal.evidence
+
+      run = { "operation" => "enrichment", "book" => book, "base" => @catalog.base,
+              "source" => source.binding, "run" => next_id("R"), "history" => [] }
+      FileUtils.mkdir_p(directory(run))
+      Files.save(directory(run, "run.json"), run)
+      publish(run, proposal, prior)
     end
 
     # Show the immutable current review or validate and append a new revision.
@@ -100,9 +128,13 @@ module NMC
       evidence = checked_evidence(run)
       unless apply
         details = describe(run)
+        if run["operation"] == "enrichment"
+          preview = evidence.fetch("field_preview")
+          return result(details["state"], details.merge("positions" => preview.fetch("positions"), "summary" => preview.fetch("summary")))
+        end
         return result(details["state"], details.merge("coverage" => evidence["coverage"], "issues" => evidence["issues"]))
       end
-      raise Error, "Source revisions do not accept editorial decisions" if run["operation"] == "source_revision"
+      raise Error, "This operation does not accept editorial decisions" if run["operation"]
       source = current_source(run)
       replay(source, evidence, run)
       file = Input.read(editor_path(run))
@@ -130,11 +162,20 @@ module NMC
       @catalog.adopt(run, proposal, directory(run, id), run.fetch("hashes"))
       previous = @catalog.version
       @catalog = Catalog.new(@config)
-      result("ACCEPTED", "previous" => previous, "candidate" => id, "run" => run["run"], "book" => run["book"],
+      result("ACCEPTED", "stage" => run["operation"] == "enrichment" ? 2 : 1, "previous" => previous, "candidate" => id, "run" => run["run"], "book" => run["book"],
              "next" => "bin/nmc status")
     end
 
     private
+
+    # Prevent Stage 1 from silently retaining enrichment against changed
+    # boundaries. The previous generation stays usable; correction requires
+    # a separately reviewed invalidation/re-enrichment workflow.
+    def guard_identity_change(book)
+      if @catalog.enrichments.key?(book)
+        raise Error, "Accepted enrichment would be invalidated; source correction requires renewed Stage 2 review"
+      end
+    end
 
     # Add accepted status without confusing it with the pending stage result.
     def result(state, fields)
@@ -173,9 +214,9 @@ module NMC
     # Check the bound base and exact edition before reprocessing decisions.
     def current_source(run)
       raise Error, "Run already accepted" if @catalog.accepted.key?(run["run"])
-      raise Error, "Stale base. Rerun identify against the current catalog." unless run["base"] == @catalog.base
-      source = Source.new(@config, run["book"], accepted_ranges: run["operation"] == "source_revision")
-      raise Error, "Source inputs changed. Rerun identify." unless source.binding == run.fetch("source")
+      raise Error, "Stale base. Rerun the operation against the current catalog." unless run["base"] == @catalog.base
+      source = Source.new(@config, run["book"], accepted_ranges: %w[source_revision enrichment].include?(run["operation"]))
+      raise Error, "Source inputs changed. Rerun the operation." unless source.binding == run.fetch("source")
       source
     end
 
@@ -184,6 +225,8 @@ module NMC
     def replay(source, evidence, run)
       proposal = if run["operation"] == "source_revision"
                    SourceRevision.new(@catalog, source, evidence.fetch("source_revisions").last.fetch("review"))
+                 elsif run["operation"] == "enrichment"
+                   Enrichment.new(@catalog, source, action_review: evidence.dig("field_preview", "action_timing_review", "review"))
                  else
                    Proposal.new(source, @catalog.workbook.rows, @catalog.books[source.book], evidence.fetch("decisions"))
                  end
@@ -210,6 +253,8 @@ module NMC
 
     # Check the entire editable file, including unprocessed operator changes.
     def edited?(run)
+      return false if run["operation"] == "enrichment"
+
       path = editor_path(run)
       !File.file?(path) || Input.hash_file(path) != run["editor"]
     end
@@ -227,6 +272,9 @@ module NMC
       Dir.mkdir(dest)
       if run["operation"] == "source_revision"
         FileUtils.copy_file(@catalog.path, File.join(dest, "candidate.xlsx"))
+      elsif run["operation"] == "enrichment"
+        fields = Enrichment.values(proposal.evidence, @catalog.books.fetch(run.fetch("book")), proposal.rows, run.fetch("book"))
+        @catalog.workbook.write(File.join(dest, "candidate.xlsx"), proposal.rows, fields: fields)
       else
         @catalog.workbook.write(File.join(dest, "candidate.xlsx"), proposal.rows)
       end
@@ -235,12 +283,18 @@ module NMC
       run["hashes"] = %w[candidate.xlsx evidence.json review.md].to_h do |name|
         [name, Input.hash_file(File.join(dest, name))]
       end
-      editor = YAML.dump(run.slice("run", "candidate").merge("decisions" => []))
-      run["editor"] = Digest::SHA256.hexdigest(editor)
-      Files.save(editor_path(run), editor)
+      unless run["operation"] == "enrichment"
+        editor = YAML.dump(run.slice("run", "candidate").merge("decisions" => []))
+        run["editor"] = Digest::SHA256.hexdigest(editor)
+        Files.save(editor_path(run), editor)
+      end
       Files.save(directory(run, "run.json"), run)
       details = describe(run)
       action = "bin/nmc review #{run['run']}"
+      if run["operation"] == "enrichment"
+        preview = proposal.evidence.fetch("field_preview")
+        return result(details["state"], details.merge("positions" => preview.fetch("positions"), "summary" => preview.fetch("summary"), "next" => action))
+      end
       result(details["state"], details.merge("coverage" => proposal.evidence["coverage"],
                                              "exceptions" => proposal.issues.size, "next" => action))
     end
@@ -252,22 +306,29 @@ module NMC
       details = run.slice("operation", "book", "run", "candidate", "history", "additions")
       details["base"] = run["base"].fetch("version", "template")
       details["warnings"] = run.dig("source", "warnings")
-      identify = if run["operation"] == "source_revision"
+      details["stage"] = 2 if run["operation"] == "enrichment"
+      identify = if run["operation"] == "enrichment"
+                   "bin/nmc enrich #{Shellwords.escape(run['book'])} (supply the same reviewed timing input, if any)"
+                 elsif run["operation"] == "source_revision"
                    "bin/nmc revise-source #{Shellwords.escape(run['book'])} #{Shellwords.escape(run.fetch('review_path'))}"
                  else
                    "bin/nmc identify #{Shellwords.escape(run['book'])}"
                  end
       if candidate
         folder = "runs/#{id}/#{candidate}"
-        details.merge!("report" => "#{folder}/review.md", "workbook" => "#{folder}/candidate.xlsx",
-                       "decisions" => editor_path(run).delete_prefix(@config.work + "/"))
+        details.merge!("report" => "#{folder}/review.md", "workbook" => "#{folder}/candidate.xlsx")
+        if run["operation"] == "enrichment"
+          details["evidence"] = "#{folder}/evidence.json"
+        else
+          details["decisions"] = editor_path(run).delete_prefix(@config.work + "/")
+        end
       end
       state, action = if @catalog.accepted.key?(id)
                         ["ACCEPTED", "bin/nmc status"]
                       elsif run["base"] != @catalog.base
                         ["STALE", identify]
                       elsif !candidate
-                        ["INCOMPLETE", run["operation"] == "source_revision" ? identify : "#{identify} --resume"]
+                        ["INCOMPLETE", run["operation"] ? identify : "#{identify} --resume"]
                       elsif edited?(run)
                         ["REVIEW REQUIRED", "bin/nmc review #{id} --apply-decisions"]
                       elsif run["blocked"]
