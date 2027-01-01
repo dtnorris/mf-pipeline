@@ -3,6 +3,7 @@
 require "shellwords"
 require_relative "accepted_profiles"
 require_relative "field_preview"
+require_relative "source_revision"
 
 module NMC
   # One locked writer stages independent proposals. The immutable catalog
@@ -36,7 +37,7 @@ module NMC
       end
       inputs = { "book" => book, "base" => @catalog.base, "source" => source.binding }
       if resume
-        compatible = runs.select { |item| !item["candidate"] && item.slice(*inputs.keys) == inputs }
+        compatible = runs.select { |item| !item["candidate"] && !item["operation"] && item.slice(*inputs.keys) == inputs }
         raise Error, "No compatible interrupted run. Restart identify." if compatible.empty?
         unless compatible.one?
           raise Error, "Multiple compatible interrupted runs: #{compatible.map { |item| item['run'] }.join(', ')}"
@@ -60,6 +61,19 @@ module NMC
       end
       proposal = Proposal.new(source, @catalog.workbook.rows, previous)
       publish(run, proposal)
+    end
+
+    # Stage one explicit reviewed source revision without changing the
+    # accepted generation. Revalidate its proof when accepting the candidate.
+    def revise_source(book, review_path)
+      source = Source.new(@config, book, accepted_ranges: true)
+      proposal = SourceRevision.new(@catalog, source, File.read(review_path, encoding: "UTF-8"))
+      run = { "operation" => "source_revision", "book" => book, "base" => @catalog.base,
+              "source" => source.binding, "review_path" => File.expand_path(review_path),
+              "run" => next_id("R"), "history" => [] }
+      FileUtils.mkdir_p(directory(run))
+      Files.save(directory(run, "run.json"), run)
+      publish(run, proposal, @catalog.books.fetch(book))
     end
 
     # Verify accepted input for Stage 2 without discovery, ID allocation,
@@ -88,8 +102,9 @@ module NMC
         details = describe(run)
         return result(details["state"], details.merge("coverage" => evidence["coverage"], "issues" => evidence["issues"]))
       end
+      raise Error, "Source revisions do not accept editorial decisions" if run["operation"] == "source_revision"
       source = current_source(run)
-      replay(source, evidence)
+      replay(source, evidence, run)
       file = Input.read(editor_path(run))
       unless file.is_a?(Hash) && file.keys.sort == %w[candidate decisions run] &&
              file["run"] == id && file["candidate"] == run["candidate"]
@@ -110,7 +125,7 @@ module NMC
       evidence = checked_evidence(run)
       source = current_source(run)
       raise Error, "Unapplied decisions. Review the run." if edited?(run)
-      proposal = replay(source, evidence)
+      proposal = replay(source, evidence, run)
       raise Error, "Blocked candidate. Resolve exceptions first." if proposal.issues.any?
       @catalog.adopt(run, proposal, directory(run, id), run.fetch("hashes"))
       previous = @catalog.version
@@ -159,15 +174,19 @@ module NMC
     def current_source(run)
       raise Error, "Run already accepted" if @catalog.accepted.key?(run["run"])
       raise Error, "Stale base. Rerun identify against the current catalog." unless run["base"] == @catalog.base
-      source = Source.new(@config, run["book"])
+      source = Source.new(@config, run["book"], accepted_ranges: run["operation"] == "source_revision")
       raise Error, "Source inputs changed. Rerun identify." unless source.binding == run.fetch("source")
       source
     end
 
     # Replay before interpreting exception numbers or authorizing a workbook.
     # Refuse changed extraction even when the input hashes still agree.
-    def replay(source, evidence)
-      proposal = Proposal.new(source, @catalog.workbook.rows, @catalog.books[source.book], evidence.fetch("decisions"))
+    def replay(source, evidence, run)
+      proposal = if run["operation"] == "source_revision"
+                   SourceRevision.new(@catalog, source, evidence.fetch("source_revisions").last.fetch("review"))
+                 else
+                   Proposal.new(source, @catalog.workbook.rows, @catalog.books[source.book], evidence.fetch("decisions"))
+                 end
       raise Error, "Evidence or coverage changed" unless proposal.evidence == evidence
       proposal
     end
@@ -206,7 +225,11 @@ module NMC
       run["additions"] = delta.size
       dest = directory(run, candidate)
       Dir.mkdir(dest)
-      @catalog.workbook.write(File.join(dest, "candidate.xlsx"), proposal.rows)
+      if run["operation"] == "source_revision"
+        FileUtils.copy_file(@catalog.path, File.join(dest, "candidate.xlsx"))
+      else
+        @catalog.workbook.write(File.join(dest, "candidate.xlsx"), proposal.rows)
+      end
       Files.save(File.join(dest, "evidence.json"), proposal.evidence)
       Files.save(File.join(dest, "review.md"), Report.render(run, proposal, delta, prior))
       run["hashes"] = %w[candidate.xlsx evidence.json review.md].to_h do |name|
@@ -226,10 +249,14 @@ module NMC
     def describe(run)
       id = run["run"]
       candidate = run["candidate"]
-      details = run.slice("book", "run", "candidate", "history", "additions")
+      details = run.slice("operation", "book", "run", "candidate", "history", "additions")
       details["base"] = run["base"].fetch("version", "template")
       details["warnings"] = run.dig("source", "warnings")
-      identify = "bin/nmc identify #{Shellwords.escape(run['book'])}"
+      identify = if run["operation"] == "source_revision"
+                   "bin/nmc revise-source #{Shellwords.escape(run['book'])} #{Shellwords.escape(run.fetch('review_path'))}"
+                 else
+                   "bin/nmc identify #{Shellwords.escape(run['book'])}"
+                 end
       if candidate
         folder = "runs/#{id}/#{candidate}"
         details.merge!("report" => "#{folder}/review.md", "workbook" => "#{folder}/candidate.xlsx",
@@ -240,7 +267,7 @@ module NMC
                       elsif run["base"] != @catalog.base
                         ["STALE", identify]
                       elsif !candidate
-                        ["INCOMPLETE", "#{identify} --resume"]
+                        ["INCOMPLETE", run["operation"] == "source_revision" ? identify : "#{identify} --resume"]
                       elsif edited?(run)
                         ["REVIEW REQUIRED", "bin/nmc review #{id} --apply-decisions"]
                       elsif run["blocked"]

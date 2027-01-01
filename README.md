@@ -336,3 +336,17 @@ private qualification workspace.
 
 [design]: https://github.com/dtnorris/monster-finder-design
 [reader]: https://github.com/dtnorris/af-source-md
+
+### Reviewed source revisions
+
+Use `bin/nmc revise-source "Volume A" /private/source-review.json` for a
+reviewed length-preserving byte permutation of an accepted edition. The
+review binds the accepted catalog and identity mapping digest, old and new
+Markdown digests, PDF digest, per-page permutations and affected profiles'
+old/new ranges and hashes (schema `mf-source-revision-review/v1`). The
+current library and source must agree with the new digest. Review the
+resulting candidate and explicitly accept its ID using the existing commands.
+No editorial decisions can be applied to this candidate. The workbook is
+copied byte-for-byte; the immutable successor binds the reviewed proof and
+revised profile evidence in its identity mapping. Do not edit accepted
+generations. A source revision is not Stage 2 enrichment acceptance.
