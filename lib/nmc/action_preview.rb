@@ -15,7 +15,9 @@ module NMC
     LINKED_SPELL_TIMES = { "A" => "AB", "B" => "AC", "R" => "AD", "+" => nil }.freeze
     SMALL_WORDS = /of|the|a|an|and|or|to|from|in|on|with|for|at|by|as|into|out|up|down|over|under|without|is|not/
     TITLE_WORD = /[[:upper:]][[:alpha:]’'\-]*/
-    TITLE = /\A(?:(?:\d+(?:st|nd|rd|th) Level|Action \d+):\s+)?(#{TITLE_WORD}(?:[ ,]+(?:#{TITLE_WORD}|#{SMALL_WORDS}))*[!?]*)(\s*(?:\([^()]*\)\s*)*)\.?\s*/
+    # Require a complete title terminator; otherwise a shorter alternative
+    # such as "a" can incorrectly match the start of "and".
+    TITLE = /\A(?:(?:\d+(?:st|nd|rd|th) Level|Action \d+):\s+)?\*?(#{TITLE_WORD}(?:[ ,]+(?:#{TITLE_WORD}|#{SMALL_WORDS}\b))*[!?]*)(?:\s*\([^()]*\))*\s*(?:\.(?=\s|\z)|(?<=[!?])(?=\s|\z))\s*/
     GRANT = /\b(?:can |may )?(?:use|uses) (?:a|their|its|his|her) reaction\b/i
 
     # Accept primary spans, library binding and the accepted identity only.
@@ -114,9 +116,11 @@ module NMC
           line += " " + lines.shift
         end
         match = line.match(TITLE)
-        # Require punctuation or a complete parenthesized qualifier followed
-        # by a period; action-economy prefixes may end in ! or ? alone.
-        if match && (match[0].strip.end_with?(".") || match[0].strip.end_with?("!", "?"))
+        # A wrapped reference to an already named option at the end of an
+        # incomplete sentence is not a second option in this section.
+        if match && continuation_reference?(match, line, current, lines)
+          current["body"] += " " + line
+        elsif match
           current = { "section" => section, "heading" => heading, "name" => match[1],
                       "label" => match[0].strip, "body" => line[match.end(0)..] }
           @entries << current
@@ -151,6 +155,16 @@ module NMC
       return false if @entries.empty? && @sections.empty?
 
       true
+    end
+
+    # A bare, previously declared name can end a wrapped sentence. Require
+    # an incomplete prior clause and no following rules text; a genuine
+    # option with its own body in a second context remains separately counted.
+    def continuation_reference?(match, line, current, lines)
+      current && match.end(0) == line.length &&
+        current["body"].match?(/\b(?:by|uses?|using|with|from|of|to|and|or)\z/i) &&
+        @entries.any? { |entry| entry["name"] == match[1] && !entry["body"].empty? } &&
+        (lines.empty? || SECTIONS.key?(lines.first) || lines.first.match?(TITLE))
     end
 
     # Explicit published spell levels or a self-subject casting grant are

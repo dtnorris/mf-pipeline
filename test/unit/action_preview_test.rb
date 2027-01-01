@@ -126,4 +126,43 @@ class ActionPreviewTest < Minitest::Test
     empty = preview("VILLAIN ACTIONS\nThe sentinel has two villain actions.")
     assert_nil empty.fetch("AE").fetch("value")
   end
+  # Complete lowercase conjunction titles and asterisk-marked powers must
+  # not turn a documented option into an empty section or a spell.
+  def test_conjunctions_and_power_markers
+    result = preview(<<~TEXT)
+      ACTIONS
+      One and a Half (2/Day). The sentinel strikes.
+      BONUS ACTIONS
+      Step and Turn. The sentinel moves.
+      REACTIONS
+      *Test Ward (2nd-Order Power). The sentinel shields itself.
+      VILLAIN ACTIONS
+      The sentinel has one villain action.
+      Action 1: I Am Wind and Rain. The sentinel moves.
+    TEXT
+    assert_equal({ "X" => false, "AB" => 1, "AC" => 1, "AD" => 1,
+                   "AE" => 1, "AF" => 0, "AH" => 0 }, values(result))
+    assert_equal "*Test Ward (2nd-Order Power).",
+                 result.fetch("AD").fetch("source").first.fetch("label")
+  end
+
+  # A repeated bare name completing a prior clause is not a new option.
+  # A real option declared in both sections remains an option in each.
+  def test_wrapped_reference_and_separate_option
+    text = <<~TEXT
+      ACTIONS
+      Echo. The sentinel emits a sound.
+      BONUS ACTIONS
+      Call. The sentinel calls creatures affected by
+      Echo.
+    TEXT
+    result = preview(text)
+    assert_equal 1, result.fetch("AC").fetch("value")
+    assert_equal ["Call"], result.fetch("AC").fetch("source").map { |entry| entry.fetch("name") }
+    separate = preview(text + "Echo. The sentinel emits a sound.\n")
+    assert_equal 2, separate.fetch("AC").fetch("value")
+    malformed = preview("ACTIONS\nOne and a Half the sentinel strikes.")
+    assert_nil malformed.fetch("AB").fetch("value")
+  end
+
 end
