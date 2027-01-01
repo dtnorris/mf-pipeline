@@ -1,11 +1,12 @@
 # frozen_string_literal: true
 
+require_relative "action_preview"
+
 module NMC
   # Read-only Stage 2 field outcomes for the accepted Flee-style stat-block
   # layout. A preview never authorizes workbook writes or acceptance.
   class FieldPreview
     COLUMNS = (%w[E F G H I J K L X Y] + ("AA".."AY").to_a).freeze
-    PENDING = %w[X AB AC AD AE AF AH].freeze
     SPEEDS = { "walk" => "AT", "fly" => "AU", "swim" => "AV", "climb" => "AW", "burrow" => "AX" }.freeze
     ABILITIES = %w[STR DEX CON INT WIS CHA].freeze
     TYPES = %w[Aberration Beast Celestial Construct Dragon Elemental Fey Fiend Giant Humanoid
@@ -18,8 +19,7 @@ module NMC
     METADATA = (DEFENSES + ["Saving Throws", "Skills", "Senses", "Languages", "Proficiency Bonus"]).freeze
 
     # Extract each supported field from independently verified profile spans.
-    # Return explicit outcomes for all 35 positions, including deferred AG
-    # and seven not-yet-implemented action/spellcasting fields.
+    # Return explicit outcomes for all 35 positions, including deferred AG.
     def initialize(profile, library)
       @identity = profile.fetch("identity")
       @library = library
@@ -29,7 +29,6 @@ module NMC
       @text = lines.join(" ").gsub(/\s+/, " ").strip
       @fields = {}
       COLUMNS.each { |column| unknown(column, "Not established by supported source layout") }
-      PENDING.each { |column| put(column, nil, "pending", "Action and spellcasting extraction not implemented") }
       put("AG", nil, "deferred", "Lair discovery and counting deferred")
       %w[Y AA].zip(["5e Kind", "Publisher"]).each do |column, label|
         value = library[label]
@@ -38,6 +37,7 @@ module NMC
       anatomy
       statistics
       abilities_and_defenses
+      @fields.merge!(ActionPreview.new(profile, library).result)
     end
 
     # Return versioned field outcomes with accepted locators and digest.
